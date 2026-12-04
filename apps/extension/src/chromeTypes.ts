@@ -6,14 +6,21 @@ export interface ExtensionTabInfo {
 }
 
 export interface ChromeExtensionRuntimeApi {
+  action?: {
+    onClicked?: {
+      addListener: (listener: (tab: ExtensionTabInfo & { windowId?: number }) => void) => void;
+    };
+  };
   sidePanel?: {
     setPanelBehavior?: (options: { openPanelOnActionClick: boolean }) => Promise<void>;
+    open?: (options: { tabId?: number; windowId?: number }) => Promise<void>;
   };
   tabs?: {
     query: (
       queryInfo: { active: boolean; currentWindow: boolean },
       callback?: (tabs: ExtensionTabInfo[]) => void,
     ) => Promise<ExtensionTabInfo[]>;
+    create?: (createProperties: { url: string }) => Promise<ExtensionTabInfo>;
     onActivated?: {
       addListener: (listener: () => void) => void;
       removeListener: (listener: () => void) => void;

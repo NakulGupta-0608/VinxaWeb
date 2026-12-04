@@ -88,6 +88,9 @@ export function App() {
   const [highlightNote, setHighlightNote] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [micPermissionMsg, setMicPermissionMsg] = useState<string | null>(null);
+  const isMicOnboardingTab =
+    typeof window !== 'undefined' && window.location.search.includes('grantMic=1');
 
   const accessToken = session?.access_token ?? null;
   const live = useSidePanelSession({ serverUrl: settings.serverUrl, accessToken });
@@ -321,9 +324,85 @@ export function App() {
     setOpenPromises((prev) => prev.filter((p) => p.id !== promiseId));
   }
 
+  function handleOpenMicSetupTab() {
+    const chromeApi = getChromeApi();
+    const targetUrl =
+      chromeApi?.runtime?.getURL('index.html?grantMic=1') ??
+      `${window.location.origin}/index.html?grantMic=1`;
+    if (chromeApi?.tabs?.create) {
+      void chromeApi.tabs.create({ url: targetUrl });
+    } else {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  async function handleRequestMicInTab() {
+    setMicPermissionMsg(null);
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      stream.getTracks().forEach((track) => track.stop());
+      setMicPermissionMsg(
+        'Microphone access is enabled for the extension. You can now close this tab and return to your MeetScribe Side Panel.',
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Microphone permission blocked: ${err.message}`
+          : 'Microphone permission was denied.',
+      );
+    }
+  }
+
   function handleBookmarkHighlight() {
     live.createHighlight('Highlight', highlightNote.trim() || null);
     setHighlightNote('');
+  }
+
+  if (isMicOnboardingTab) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 p-6 text-slate-100">
+        <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white">
+              <Mic className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-white">Enable Extension Microphone Access</h1>
+              <p className="text-xs text-slate-400">
+                One-time Chrome/Edge setup for MeetScribe Side Panel
+              </p>
+            </div>
+          </div>
+
+          <p className="text-xs leading-relaxed text-slate-300">
+            Chrome &amp; Edge require microphone access to be approved once in a regular browser tab
+            before Side Panels can capture live audio.
+          </p>
+
+          {error && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+              {error}
+            </div>
+          )}
+
+          {micPermissionMsg && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+              {micPermissionMsg}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handleRequestMicInTab()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500"
+          >
+            <Mic className="h-4 w-4" />
+            Allow Microphone for MeetScribe
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -614,6 +693,14 @@ export function App() {
                 <Mic className="h-3.5 w-3.5" />
                 {busyAction ? 'Connecting...' : 'Start Live Note-Taker'}
               </button>
+
+              <button
+                type="button"
+                onClick={handleOpenMicSetupTab}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 py-1.5 text-[11px] font-medium text-slate-300 hover:bg-slate-800"
+              >
+                1-Time Setup: Allow Microphone Permission
+              </button>
             </form>
 
             {handover &&
@@ -630,8 +717,17 @@ export function App() {
         ) : activeNav === 'live' ? (
           <div className="space-y-3">
             {live.error && (
-              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-200">
-                {live.error}
+              <div className="space-y-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-200">
+                <p>{live.error}</p>
+                {live.error.toLowerCase().includes('microphone') && (
+                  <button
+                    type="button"
+                    onClick={handleOpenMicSetupTab}
+                    className="rounded-md border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[11px] font-medium text-indigo-100 hover:bg-indigo-500/30"
+                  >
+                    Grant Microphone Permission in Tab →
+                  </button>
+                )}
               </div>
             )}
 
@@ -658,6 +754,22 @@ export function App() {
               </div>
 
               <div className="mt-3 flex flex-wrap gap-2">
+                {activeMeeting && (live.phase === 'idle' || live.phase === 'stopped') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void live.start({
+                        meetingId: activeMeeting.id,
+                        languageCode: activeMeeting.languageCode,
+                        captureMode: activeMeeting.captureMode,
+                      })
+                    }
+                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                  >
+                    <Mic className="h-3.5 w-3.5" />
+                    Start Capture
+                  </button>
+                )}
                 {live.phase === 'recording' && (
                   <button
                     type="button"

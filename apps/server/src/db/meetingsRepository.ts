@@ -351,21 +351,43 @@ export class SupabaseMeetingsRepository implements MeetingsRepository {
     const meetingUrl = input.meetingUrl ?? null;
     const meetingProvider = input.meetingProvider ?? detectMeetingProvider(meetingUrl);
 
+    const baseInsert = {
+      user_id: userId,
+      series_id: input.seriesId ?? null,
+      title: input.title,
+      status: 'recording' as const,
+      language_code: input.languageCode,
+      stt_provider: sttProvider,
+      capture_mode: input.captureMode,
+    };
+
     const { data, error } = await db
       .from('meetings')
       .insert({
-        user_id: userId,
-        series_id: input.seriesId ?? null,
-        title: input.title,
-        status: 'recording',
-        language_code: input.languageCode,
-        stt_provider: sttProvider,
-        capture_mode: input.captureMode,
+        ...baseInsert,
         meeting_url: meetingUrl,
         meeting_provider: meetingProvider,
       })
       .select('*')
       .single();
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      // Fallback gracefully if 0003_meeting_links.sql has not yet been applied
+      const fallback = await db.from('meetings').insert(baseInsert).select('*').single();
+      if (fallback.error || !fallback.data) {
+        if (fallback.error) throwDbError(fallback.error, 'Failed to create meeting');
+        throw new AppError({
+          statusCode: 500,
+          code: 'INTERNAL_ERROR',
+          message: 'Failed to create meeting.',
+        });
+      }
+      return {
+        ...mapMeeting(fallback.data),
+        meetingUrl,
+        meetingProvider,
+      };
+    }
 
     if (error || !data) {
       if (error) throwDbError(error, 'Failed to create meeting');
@@ -500,13 +522,40 @@ export class SupabaseMeetingsRepository implements MeetingsRepository {
       patch.meeting_provider = detectMeetingProvider(input.meetingUrl);
     }
 
-    const { data, error } = await db
+    let { data, error } = await db
       .from('meetings')
       .update(patch)
       .eq('id', meetingId)
       .eq('user_id', userId)
       .select('*')
       .maybeSingle();
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      const safePatch: Database['public']['Tables']['meetings']['Update'] = {};
+      if (patch.title !== undefined) safePatch.title = patch.title;
+      if (patch.series_id !== undefined) safePatch.series_id = patch.series_id;
+
+      if (Object.keys(safePatch).length === 0) {
+        const current = await db
+          .from('meetings')
+          .select('*')
+          .eq('id', meetingId)
+          .eq('user_id', userId)
+          .maybeSingle();
+        data = current.data;
+        error = current.error;
+      } else {
+        const retried = await db
+          .from('meetings')
+          .update(safePatch)
+          .eq('id', meetingId)
+          .eq('user_id', userId)
+          .select('*')
+          .maybeSingle();
+        data = retried.data;
+        error = retried.error;
+      }
+    }
 
     if (error) {
       throwDbError(error, 'Failed to update meeting');
