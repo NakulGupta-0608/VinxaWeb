@@ -44,6 +44,8 @@ class InMemoryPhase3Store implements MeetingsRepository, IntelligenceRepository 
       sttProvider: 'deepgram',
       aiProvider: null,
       captureMode: 'mic_and_tab',
+      meetingUrl: null,
+      meetingProvider: 'custom',
       startedAt: now,
       endedAt: null,
       durationSeconds: null,

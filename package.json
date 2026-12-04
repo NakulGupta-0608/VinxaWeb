@@ -17,12 +17,12 @@
     "dev:server": "npm run dev --workspace=@meetscribe/server",
     "dev:web": "npm run dev --workspace=@meetscribe/web",
     "dev:create-user": "npm run dev:create-user --workspace=@meetscribe/server",
-    "build": "npm run build --workspace=@meetscribe/shared && npm run build --workspace=@meetscribe/server && npm run build --workspace=@meetscribe/web",
-    "typecheck": "npm run typecheck --workspace=@meetscribe/shared && npm run typecheck --workspace=@meetscribe/server && npm run typecheck --workspace=@meetscribe/web",
+    "build": "npm run build --workspace=@meetscribe/shared && npm run build --workspace=@meetscribe/server && npm run build --workspace=@meetscribe/web && npm run build --workspace=@meetscribe/extension",
+    "typecheck": "npm run typecheck --workspace=@meetscribe/shared && npm run typecheck --workspace=@meetscribe/server && npm run typecheck --workspace=@meetscribe/web && npm run typecheck --workspace=@meetscribe/extension",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run test --workspace=@meetscribe/shared && npm run test --workspace=@meetscribe/server && npm run test --workspace=@meetscribe/web"
+    "test": "npm run test --workspace=@meetscribe/shared && npm run test --workspace=@meetscribe/server && npm run test --workspace=@meetscribe/web && npm run test --workspace=@meetscribe/extension"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

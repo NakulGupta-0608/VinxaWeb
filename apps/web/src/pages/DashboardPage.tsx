@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Calendar, Plus, Radio, Search, Trash2 } from 'lucide-react';
+import { Calendar, ExternalLink, Link2, Plus, Radio, Search, Trash2 } from 'lucide-react';
 import {
   SUPPORTED_LANGUAGES,
+  detectMeetingProvider,
+  formatMeetingProviderLabel,
   type CaptureMode,
   type HandoverContextResponse,
   type MeetingDto,
@@ -34,6 +36,7 @@ export function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [title, setTitle] = useState('');
+  const [meetingUrl, setMeetingUrl] = useState('');
   const [languageCode, setLanguageCode] = useState('multi');
   const [captureMode, setCaptureMode] = useState<CaptureMode>('mic_and_tab');
   const [selectedSeriesId, setSelectedSeriesId] = useState<string>('');
@@ -123,11 +126,16 @@ export function DashboardPage() {
     );
   }
 
-  async function handleCreateMeeting(event: FormEvent<HTMLFormElement>) {
+  async function handleCreateMeeting(
+    event: FormEvent<HTMLFormElement>,
+    options: { openExternalTab?: boolean } = {},
+  ) {
     event.preventDefault();
     if (!accessToken || !title.trim()) return;
     setCreating(true);
     setError(null);
+
+    const normalizedUrl = meetingUrl.trim() || null;
 
     try {
       const created = await createMeeting(accessToken, {
@@ -135,10 +143,15 @@ export function DashboardPage() {
         languageCode,
         captureMode,
         seriesId: selectedSeriesId || null,
+        ...(normalizedUrl ? { meetingUrl: normalizedUrl } : {}),
       });
       setMeetings((prev) => [created, ...prev]);
       setTotal((prev) => prev + 1);
       setTitle('');
+      setMeetingUrl('');
+      if (options.openExternalTab && created.meetingUrl) {
+        window.open(created.meetingUrl, '_blank', 'noopener,noreferrer');
+      }
       void navigate(`/meetings/${created.id}/live`);
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to create meeting.');
@@ -175,24 +188,27 @@ export function DashboardPage() {
   return (
     <LayoutShell>
       <div className="space-y-6">
-        <HandoverDrawer
-          context={handover}
-          loading={handoverLoading}
-          onFulfillPromise={handleFulfillHandoverPromise}
-        />
-
         <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg">
-          <h1 className="text-lg font-semibold text-white">Create Meeting Session</h1>
-          <p className="mt-1 text-xs text-slate-400">
-            Creates a persisted meeting record in Supabase PostgreSQL. Live audio streaming and AI
-            analysis will attach to these sessions in Phases 2 and 3.
-          </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h1 className="text-lg font-semibold text-white">
+                Attach Note-Taker &amp; Summarizer to a Meeting
+              </h1>
+              <p className="mt-1 text-xs text-slate-400">
+                MeetScribe listens alongside your external meeting app (Google Meet, Zoom, Teams,
+                Webex) to capture notes, AI summaries, action to-dos, and commitments.
+              </p>
+            </div>
+            <span className="rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-300">
+              Works with Chrome/Edge Side-Panel Extension &amp; PiP
+            </span>
+          </div>
 
           <form
             onSubmit={(e) => void handleCreateMeeting(e)}
             className="mt-5 grid gap-4 sm:grid-cols-2"
           >
-            <div className="sm:col-span-2">
+            <div>
               <label htmlFor="meeting-title" className="block text-xs font-medium text-slate-300">
                 Meeting Title
               </label>
@@ -203,6 +219,28 @@ export function DashboardPage() {
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g., Weekly Product & Architecture Sync"
+                className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="meeting-url" className="block text-xs font-medium text-slate-300">
+                  Meeting App Link (Optional)
+                </label>
+                {meetingUrl.trim() && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-300">
+                    <Link2 className="h-3 w-3" />
+                    {formatMeetingProviderLabel(detectMeetingProvider(meetingUrl))}
+                  </span>
+                )}
+              </div>
+              <input
+                id="meeting-url"
+                type="url"
+                value={meetingUrl}
+                onChange={(e) => setMeetingUrl(e.target.value)}
+                placeholder="https://meet.google.com/... or https://zoom.us/j/..."
                 className="mt-1.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-indigo-500"
               />
             </div>
@@ -282,15 +320,35 @@ export function DashboardPage() {
               </div>
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
               <button
                 type="submit"
                 disabled={creating}
                 className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-60"
               >
                 <Plus className="h-4 w-4" />
-                {creating ? 'Creating...' : 'Create Meeting'}
+                {creating ? 'Starting Note-Taker...' : 'Open Note-Taker Studio'}
               </button>
+
+              {meetingUrl.trim() && (
+                <button
+                  type="button"
+                  disabled={creating || !title.trim()}
+                  onClick={(e) => {
+                    const form = e.currentTarget.form;
+                    if (form && form.reportValidity()) {
+                      void handleCreateMeeting(
+                        { preventDefault: () => undefined } as FormEvent<HTMLFormElement>,
+                        { openExternalTab: true },
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-sm font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-60"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                  Launch Meeting &amp; Attach Note-Taker
+                </button>
+              )}
             </div>
           </form>
         </section>
@@ -370,6 +428,17 @@ export function DashboardPage() {
                       </span>
                       <span>Language: {meeting.languageCode}</span>
                       <span>Mode: {meeting.captureMode}</span>
+                      {meeting.meetingUrl && (
+                        <a
+                          href={meeting.meetingUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-indigo-300 hover:border-indigo-500/50"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {formatMeetingProviderLabel(meeting.meetingProvider)}
+                        </a>
+                      )}
                     </div>
                   </div>
 

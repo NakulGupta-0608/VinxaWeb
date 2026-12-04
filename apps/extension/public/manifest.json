@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "MeetScribe AI — Meeting Summarizer & Note-Taker",
+  "version": "0.1.0",
+  "description": "Chrome & Edge side-panel AI note-taker, summarizer, action to-do list, and commitment tracker for Google Meet, Zoom, and Microsoft Teams.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["sidePanel", "tabs", "storage"],
+  "host_permissions": [
+    "http://localhost:4000/*",
+    "http://127.0.0.1:4000/*",
+    "https://*.supabase.co/*",
+    "https://meet.google.com/*",
+    "https://*.zoom.us/*",
+    "https://*.zoom.com/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*",
+    "https://*.webex.com/*"
+  ],
+  "action": {
+    "default_title": "Open MeetScribe AI Side Panel"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  }
+}

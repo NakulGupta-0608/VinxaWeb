@@ -65,7 +65,26 @@ export function createApp(deps: AppDependencies = {}): express.Express {
   app.use(helmet());
   app.use(
     cors({
-      origin: allowedOrigins,
+      origin: (requestOrigin, callback) => {
+        if (!requestOrigin) {
+          callback(null, true);
+          return;
+        }
+        if (allowedOrigins.includes(requestOrigin)) {
+          callback(null, true);
+          return;
+        }
+        // Allow Chrome & Edge MV3 extension Side Panels communicating via Bearer JWTs in dev/test
+        if (
+          env.NODE_ENV !== 'production' &&
+          (requestOrigin.startsWith('chrome-extension://') ||
+            requestOrigin.startsWith('extension://'))
+        ) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error(`Origin ${requestOrigin} not allowed by CORS`));
+      },
       credentials: true,
     }),
   );

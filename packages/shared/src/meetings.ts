@@ -10,6 +10,70 @@ import {
 export const SourceChannelSchema = z.enum(['mic', 'tab']);
 export type SourceChannel = z.infer<typeof SourceChannelSchema>;
 
+export const MeetingProviderSchema = z.enum([
+  'google_meet',
+  'zoom',
+  'microsoft_teams',
+  'webex',
+  'custom',
+]);
+export type MeetingProvider = z.infer<typeof MeetingProviderSchema>;
+
+export const MeetingUrlSchema = z
+  .string()
+  .trim()
+  .max(500, 'Meeting URL must be at most 500 characters.')
+  .refine(
+    (value) => {
+      try {
+        const parsed = new URL(value);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Meeting URL must be a valid http:// or https:// link.' },
+  );
+
+export function detectMeetingProvider(rawUrl: string | null | undefined): MeetingProvider {
+  if (!rawUrl) return 'custom';
+  try {
+    const host = new URL(rawUrl.trim()).hostname.toLowerCase();
+    if (host === 'meet.google.com') return 'google_meet';
+    if (host === 'zoom.us' || host.endsWith('.zoom.us') || host.endsWith('.zoom.com')) {
+      return 'zoom';
+    }
+    if (
+      host === 'teams.microsoft.com' ||
+      host === 'teams.live.com' ||
+      host.endsWith('.teams.microsoft.com')
+    ) {
+      return 'microsoft_teams';
+    }
+    if (host.endsWith('.webex.com') || host === 'webex.com') {
+      return 'webex';
+    }
+    return 'custom';
+  } catch {
+    return 'custom';
+  }
+}
+
+export function formatMeetingProviderLabel(provider: MeetingProvider): string {
+  switch (provider) {
+    case 'google_meet':
+      return 'Google Meet';
+    case 'zoom':
+      return 'Zoom';
+    case 'microsoft_teams':
+      return 'Microsoft Teams';
+    case 'webex':
+      return 'Webex';
+    default:
+      return 'Meeting Link';
+  }
+}
+
 export const MeetingSeriesDtoSchema = z.object({
   id: UuidSchema,
   userId: UuidSchema,
@@ -41,6 +105,8 @@ export const MeetingDtoSchema = z.object({
   sttProvider: SttProviderNameSchema,
   aiProvider: z.string().nullable(),
   captureMode: CaptureModeSchema,
+  meetingUrl: z.string().nullable().default(null),
+  meetingProvider: MeetingProviderSchema.default('custom'),
   startedAt: z.string(),
   endedAt: z.string().nullable(),
   durationSeconds: z.number().int().nonnegative().nullable(),
@@ -63,6 +129,8 @@ export const CreateMeetingRequestSchema = z.object({
     .regex(/^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{2,8})*$/, 'Invalid language code.')
     .default('multi'),
   captureMode: CaptureModeSchema.default('mic_and_tab'),
+  meetingUrl: MeetingUrlSchema.nullable().optional(),
+  meetingProvider: MeetingProviderSchema.optional(),
 });
 export type CreateMeetingRequest = z.infer<typeof CreateMeetingRequestSchema>;
 
@@ -70,10 +138,15 @@ export const UpdateMeetingRequestSchema = z
   .object({
     title: z.string().trim().min(1).max(200).optional(),
     seriesId: UuidSchema.nullable().optional(),
+    meetingUrl: MeetingUrlSchema.nullable().optional(),
   })
-  .refine((value) => value.title !== undefined || value.seriesId !== undefined, {
-    message: 'At least one field (title or seriesId) must be provided.',
-  });
+  .refine(
+    (value) =>
+      value.title !== undefined || value.seriesId !== undefined || value.meetingUrl !== undefined,
+    {
+      message: 'At least one field (title, seriesId, or meetingUrl) must be provided.',
+    },
+  );
 export type UpdateMeetingRequest = z.infer<typeof UpdateMeetingRequestSchema>;
 
 export const RenameParticipantRequestSchema = z.object({

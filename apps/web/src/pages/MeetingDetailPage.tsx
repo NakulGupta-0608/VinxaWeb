@@ -15,13 +15,14 @@ import {
   Send,
   Sparkles,
 } from 'lucide-react';
-import type {
-  ActionItemDto,
-  IntegrationDto,
-  MeetingDetailDto,
-  MeetingQuestionDto,
-  PromiseStatus,
-  WsHealthUpdateEvent,
+import {
+  formatMeetingProviderLabel,
+  type ActionItemDto,
+  type IntegrationDto,
+  type MeetingDetailDto,
+  type MeetingQuestionDto,
+  type PromiseStatus,
+  type WsHealthUpdateEvent,
 } from '@meetscribe/shared';
 import { ApiClientError } from '../api/client';
 import { exportActionItem, listIntegrations } from '../api/integrations';
@@ -423,7 +424,20 @@ export function MeetingDetailPage() {
             <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-xl font-semibold text-white">{detail.meeting.title}</h1>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-xl font-semibold text-white">{detail.meeting.title}</h1>
+                    {detail.meeting.meetingUrl && (
+                      <a
+                        href={detail.meeting.meetingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        {formatMeetingProviderLabel(detail.meeting.meetingProvider)}
+                      </a>
+                    )}
+                  </div>
                   <p className="mt-1 text-xs text-slate-400">
                     Started {new Date(detail.meeting.startedAt).toLocaleString()} · Language:{' '}
                     {detail.meeting.languageCode} · Capture: {detail.meeting.captureMode}

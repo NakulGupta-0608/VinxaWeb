@@ -82,6 +82,8 @@ class InMemoryRagTestStore implements MeetingsRepository, MemoryRepository {
         sttProvider: 'deepgram',
         aiProvider: 'gemini',
         captureMode: 'mic_and_tab',
+        meetingUrl: null,
+        meetingProvider: 'custom',
         startedAt: now,
         endedAt: now,
         durationSeconds: 120,

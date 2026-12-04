@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Bookmark,
   Download,
+  ExternalLink,
   Mic,
   MonitorSpeaker,
   Pause,
@@ -11,11 +12,16 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
-import type { HandoverContextResponse, MeetingDetailDto } from '@meetscribe/shared';
+import {
+  formatMeetingProviderLabel,
+  type HandoverContextResponse,
+  type MeetingDetailDto,
+} from '@meetscribe/shared';
 import { ApiClientError } from '../api/client';
 import { getMeetingDetail, stopAndAnalyzeMeeting } from '../api/meetings';
 import { fetchHandoverContext, updatePromise } from '../api/promises';
 import { formatTimestampMs } from '../audio/pcmUtils';
+import { FloatingCompanionButton } from '../components/FloatingCompanionButton';
 import { HandoverDrawer } from '../components/HandoverDrawer';
 import { HealthMonitorPanel } from '../components/HealthMonitorPanel';
 import { HighlightsPanel, type HighlightItem } from '../components/HighlightsPanel';
@@ -201,9 +207,23 @@ export function LiveMeetingPage() {
             <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-xl font-semibold text-white">{detail.meeting.title}</h1>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h1 className="text-xl font-semibold text-white">{detail.meeting.title}</h1>
+                    {detail.meeting.meetingUrl && (
+                      <a
+                        href={detail.meeting.meetingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-500/20"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open {formatMeetingProviderLabel(detail.meeting.meetingProvider)}
+                      </a>
+                    )}
+                  </div>
                   <p className="mt-1 text-xs text-slate-400">
-                    Language: {detail.meeting.languageCode} · Capture: {detail.meeting.captureMode}
+                    Note-Taker Companion · Language: {detail.meeting.languageCode} · Capture:{' '}
+                    {detail.meeting.captureMode}
                   </p>
                 </div>
 
@@ -307,6 +327,24 @@ export function LiveMeetingPage() {
                     Generate Summary &amp; Notes
                   </button>
                 )}
+
+                <FloatingCompanionButton
+                  title={detail.meeting.title}
+                  platformLabel={formatMeetingProviderLabel(detail.meeting.meetingProvider)}
+                  meetingUrl={detail.meeting.meetingUrl}
+                  phase={live.phase}
+                  elapsedSeconds={live.elapsedSeconds}
+                  segments={live.segments}
+                  health={live.health}
+                  analyzing={analyzing}
+                  onStart={() => void live.start()}
+                  onPause={live.pause}
+                  onResume={live.resume}
+                  onBookmark={() =>
+                    live.createHighlight('Important', highlightNote.trim() || undefined)
+                  }
+                  onStopAndSummarize={() => void handleStopAndSummarize()}
+                />
 
                 {analyzing && (
                   <span className="inline-flex items-center gap-2 text-xs text-amber-300">

@@ -82,7 +82,7 @@ export function LayoutShell({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-3">
-            <StatusBadge label="Phase 7: Integrations & Hardening" variant="ok" />
+            <StatusBadge label="Phase 8: Companion & Extension" variant="ok" />
             {user && (
               <>
                 <span className="hidden text-xs text-slate-300 md:inline">{user.email}</span>

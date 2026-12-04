@@ -19,6 +19,8 @@ export type MeetingRow = {
   stt_provider: 'deepgram' | 'assemblyai';
   ai_provider: string | null;
   capture_mode: 'mic_only' | 'mic_and_tab';
+  meeting_url: string | null;
+  meeting_provider: 'google_meet' | 'zoom' | 'microsoft_teams' | 'webex' | 'custom';
   started_at: string;
   ended_at: string | null;
   duration_seconds: number | null;
@@ -223,6 +225,8 @@ export type Database = {
           stt_provider?: 'deepgram' | 'assemblyai';
           ai_provider?: string | null;
           capture_mode?: 'mic_only' | 'mic_and_tab';
+          meeting_url?: string | null;
+          meeting_provider?: 'google_meet' | 'zoom' | 'microsoft_teams' | 'webex' | 'custom';
           started_at?: string;
           ended_at?: string | null;
           duration_seconds?: number | null;
@@ -236,6 +240,8 @@ export type Database = {
           title?: string;
           status?: 'recording' | 'processing' | 'completed' | 'failed';
           ai_provider?: string | null;
+          meeting_url?: string | null;
+          meeting_provider?: 'google_meet' | 'zoom' | 'microsoft_teams' | 'webex' | 'custom';
           ended_at?: string | null;
           duration_seconds?: number | null;
           share_enabled?: boolean;

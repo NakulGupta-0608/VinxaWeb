@@ -1,15 +1,16 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
 import { describe, expect, it } from 'vitest';
-import type {
-  CreateMeetingRequest,
-  CreateMeetingSeriesRequest,
-  ListMeetingsQuery,
-  ListMeetingsResponse,
-  MeetingDetailDto,
-  MeetingDto,
-  MeetingSeriesDto,
-  UpdateMeetingRequest,
+import {
+  detectMeetingProvider,
+  type CreateMeetingRequest,
+  type CreateMeetingSeriesRequest,
+  type ListMeetingsQuery,
+  type ListMeetingsResponse,
+  type MeetingDetailDto,
+  type MeetingDto,
+  type MeetingSeriesDto,
+  type UpdateMeetingRequest,
 } from '@meetscribe/shared';
 import { createApp } from '../app.js';
 import type { MeetingsRepository } from '../db/meetingsRepository.js';
@@ -78,6 +79,7 @@ class InMemoryMeetingsTestRepo implements MeetingsRepository {
     sttProvider: 'deepgram' | 'assemblyai',
   ): Promise<MeetingDto> {
     const now = new Date().toISOString();
+    const meetingUrl = input.meetingUrl ?? null;
     const meeting: MeetingDto = {
       id: crypto.randomUUID(),
       userId,
@@ -88,6 +90,8 @@ class InMemoryMeetingsTestRepo implements MeetingsRepository {
       sttProvider,
       aiProvider: null,
       captureMode: input.captureMode,
+      meetingUrl,
+      meetingProvider: input.meetingProvider ?? detectMeetingProvider(meetingUrl),
       startedAt: now,
       endedAt: null,
       durationSeconds: null,
@@ -133,6 +137,11 @@ class InMemoryMeetingsTestRepo implements MeetingsRepository {
       ...existing,
       title: input.title ?? existing.title,
       seriesId: input.seriesId !== undefined ? input.seriesId : existing.seriesId,
+      meetingUrl: input.meetingUrl !== undefined ? input.meetingUrl : existing.meetingUrl,
+      meetingProvider:
+        input.meetingUrl !== undefined
+          ? detectMeetingProvider(input.meetingUrl)
+          : existing.meetingProvider,
       updatedAt: new Date().toISOString(),
     };
     this.meetings.set(meetingId, updated);
@@ -185,12 +194,19 @@ describe('Meetings CRUD & user isolation', () => {
     const createRes = await request(app)
       .post('/api/v1/meetings')
       .set('Authorization', 'Bearer token-a')
-      .send({ title: 'Design Review', languageCode: 'en-US', captureMode: 'mic_only' });
+      .send({
+        title: 'Design Review',
+        languageCode: 'en-US',
+        captureMode: 'mic_only',
+        meetingUrl: 'https://meet.google.com/abc-defg-hij',
+      });
 
     expect(createRes.status).toBe(201);
     const created = createRes.body as MeetingDto;
     expect(created.title).toBe('Design Review');
     expect(created.userId).toBe(USER_A);
+    expect(created.meetingProvider).toBe('google_meet');
+    expect(created.meetingUrl).toBe('https://meet.google.com/abc-defg-hij');
 
     const listB = await request(app).get('/api/v1/meetings').set('Authorization', 'Bearer token-b');
     expect(listB.status).toBe(200);
@@ -209,9 +225,17 @@ describe('Meetings CRUD & user isolation', () => {
     const updateA = await request(app)
       .patch(`/api/v1/meetings/${created.id}`)
       .set('Authorization', 'Bearer token-a')
-      .send({ title: 'Updated Design Review' });
+      .set('Origin', 'chrome-extension://abcdefghijklmnop')
+      .send({
+        title: 'Updated Design Review',
+        meetingUrl: 'https://teams.microsoft.com/l/meetup-join/xyz',
+      });
     expect(updateA.status).toBe(200);
+    expect(updateA.headers['access-control-allow-origin']).toBe(
+      'chrome-extension://abcdefghijklmnop',
+    );
     expect((updateA.body as MeetingDto).title).toBe('Updated Design Review');
+    expect((updateA.body as MeetingDto).meetingProvider).toBe('microsoft_teams');
 
     const deleteA = await request(app)
       .delete(`/api/v1/meetings/${created.id}`)

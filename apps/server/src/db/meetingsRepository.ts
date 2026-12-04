@@ -1,21 +1,22 @@
 import type { PostgrestError } from '@supabase/supabase-js';
-import type {
-  ActionItemDto,
-  CreateMeetingRequest,
-  CreateMeetingSeriesRequest,
-  DecisionDto,
-  DecisionEvidenceDto,
-  HighlightDto,
-  ListMeetingsQuery,
-  ListMeetingsResponse,
-  MeetingDetailDto,
-  MeetingDto,
-  MeetingParticipantDto,
-  MeetingQuestionDto,
-  MeetingSeriesDto,
-  MeetingSummaryDto,
-  TranscriptSegmentDto,
-  UpdateMeetingRequest,
+import {
+  detectMeetingProvider,
+  type ActionItemDto,
+  type CreateMeetingRequest,
+  type CreateMeetingSeriesRequest,
+  type DecisionDto,
+  type DecisionEvidenceDto,
+  type HighlightDto,
+  type ListMeetingsQuery,
+  type ListMeetingsResponse,
+  type MeetingDetailDto,
+  type MeetingDto,
+  type MeetingParticipantDto,
+  type MeetingQuestionDto,
+  type MeetingSeriesDto,
+  type MeetingSummaryDto,
+  type TranscriptSegmentDto,
+  type UpdateMeetingRequest,
 } from '@meetscribe/shared';
 import type {
   ActionItemRow,
@@ -97,6 +98,8 @@ function mapMeeting(row: MeetingRow): MeetingDto {
     sttProvider: row.stt_provider,
     aiProvider: row.ai_provider,
     captureMode: row.capture_mode,
+    meetingUrl: row.meeting_url ?? null,
+    meetingProvider: row.meeting_provider ?? 'custom',
     startedAt: row.started_at,
     endedAt: row.ended_at,
     durationSeconds: row.duration_seconds,
@@ -345,6 +348,9 @@ export class SupabaseMeetingsRepository implements MeetingsRepository {
     sttProvider: 'deepgram' | 'assemblyai',
   ): Promise<MeetingDto> {
     const db = createSupabaseUserClient(accessToken);
+    const meetingUrl = input.meetingUrl ?? null;
+    const meetingProvider = input.meetingProvider ?? detectMeetingProvider(meetingUrl);
+
     const { data, error } = await db
       .from('meetings')
       .insert({
@@ -355,6 +361,8 @@ export class SupabaseMeetingsRepository implements MeetingsRepository {
         language_code: input.languageCode,
         stt_provider: sttProvider,
         capture_mode: input.captureMode,
+        meeting_url: meetingUrl,
+        meeting_provider: meetingProvider,
       })
       .select('*')
       .single();
@@ -486,6 +494,10 @@ export class SupabaseMeetingsRepository implements MeetingsRepository {
     }
     if (input.seriesId !== undefined) {
       patch.series_id = input.seriesId;
+    }
+    if (input.meetingUrl !== undefined) {
+      patch.meeting_url = input.meetingUrl;
+      patch.meeting_provider = detectMeetingProvider(input.meetingUrl);
     }
 
     const { data, error } = await db
