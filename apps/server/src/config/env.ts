@@ -49,7 +49,7 @@ const envSchema = z
 
     AI_PROVIDER: z.literal('gemini').default('gemini'),
     GEMINI_API_KEY: optionalNonEmptyString,
-    GEMINI_MODEL: z.string().default('gemini-3.8-flash'),
+    GEMINI_MODEL: z.string().default('gemini-3.1-flash-lite'),
     GEMINI_EMBEDDING_MODEL: z.string().default('gemini-embedding-001'),
     GEMINI_EMBEDDING_DIMENSIONS: z.coerce.number().int().min(256).max(3072).default(768),
 

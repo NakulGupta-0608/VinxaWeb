@@ -122,10 +122,33 @@ export function chunkSegmentsByCharBudget(
 
 function isRetryableGeminiError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('503');
+  return (
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.toLowerCase().includes('timeout')
+  );
 }
 
-async function withBackoff<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+function isFailoverEligibleError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    isRetryableGeminiError(err) ||
+    msg.includes('404') ||
+    msg.includes('NOT_FOUND') ||
+    msg.toLowerCase().includes('no longer available')
+  );
+}
+
+const DEFAULT_FALLBACK_GEMINI_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-3.8-flash',
+] as const;
+
+async function withBackoff<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
   let attempt = 0;
   let lastError: unknown;
 
@@ -138,7 +161,7 @@ async function withBackoff<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T>
       if (!isRetryableGeminiError(err) || attempt >= maxAttempts) {
         throw err;
       }
-      const delayMs = 1500 * Math.pow(2, attempt - 1);
+      const delayMs = 800 * Math.pow(2, attempt - 1);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
@@ -152,11 +175,50 @@ export class GeminiAiProvider implements AiProvider {
 
   constructor(
     apiKey: string,
-    public readonly modelName = 'gemini-3.8-flash',
+    public readonly modelName = 'gemini-3.1-flash-lite',
     private readonly embeddingModelName = 'gemini-embedding-001',
     private readonly defaultEmbeddingDimensions = 768,
   ) {
     this.client = new GoogleGenAI({ apiKey });
+  }
+
+  private async generateWithModelFallback(params: {
+    contents: string;
+    config?: {
+      temperature?: number;
+      responseMimeType?: string;
+      responseSchema?: Schema;
+      abortSignal?: AbortSignal;
+    };
+  }) {
+    const candidates = Array.from(
+      new Set([this.modelName, ...DEFAULT_FALLBACK_GEMINI_MODELS].filter(Boolean)),
+    );
+
+    let lastError: unknown;
+    for (const candidateModel of candidates) {
+      try {
+        return await withBackoff(
+          () =>
+            this.client.models.generateContent({
+              model: candidateModel,
+              contents: params.contents,
+              config: {
+                ...params.config,
+                abortSignal: params.config?.abortSignal ?? AbortSignal.timeout(25_000),
+              },
+            }),
+          2,
+        );
+      } catch (err) {
+        lastError = err;
+        if (!isFailoverEligibleError(err)) {
+          throw err;
+        }
+      }
+    }
+
+    throw lastError;
   }
 
   private async analyzeSingleBlock(
@@ -179,17 +241,14 @@ export class GeminiAiProvider implements AiProvider {
       formattedTranscript,
     ].join('\n');
 
-    const response = await withBackoff(() =>
-      this.client.models.generateContent({
-        model: this.modelName,
-        contents: prompt,
-        config: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema: MEETING_ANALYSIS_RESPONSE_SCHEMA,
-        },
-      }),
-    );
+    const response = await this.generateWithModelFallback({
+      contents: prompt,
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: MEETING_ANALYSIS_RESPONSE_SCHEMA,
+      },
+    });
 
     const text = response.text;
     if (!text) {
@@ -224,19 +283,16 @@ export class GeminiAiProvider implements AiProvider {
     const combinedActionItems = partials.flatMap((p) => p.actionItems);
     const combinedPromises = partials.flatMap((p) => p.promises);
 
-    const synthesisResponse = await withBackoff(() =>
-      this.client.models.generateContent({
-        model: this.modelName,
-        contents: [
-          'Synthesize a concise 3-5 sentence executive overview from these partial meeting summaries.',
-          'Do not invent any facts beyond what is written below.',
-          ...partials.map((p, idx) => `Part ${idx + 1}: ${p.overview}`),
-        ].join('\n\n'),
-        config: {
-          temperature: 0.1,
-        },
-      }),
-    );
+    const synthesisResponse = await this.generateWithModelFallback({
+      contents: [
+        'Synthesize a concise 3-5 sentence executive overview from these partial meeting summaries.',
+        'Do not invent any facts beyond what is written below.',
+        ...partials.map((p, idx) => `Part ${idx + 1}: ${p.overview}`),
+      ].join('\n\n'),
+      config: {
+        temperature: 0.1,
+      },
+    });
 
     return {
       overview: synthesisResponse.text?.trim() || partials.map((p) => p.overview).join(' '),
@@ -278,15 +334,12 @@ export class GeminiAiProvider implements AiProvider {
         : ['- None']),
     ].join('\n');
 
-    const response = await withBackoff(() =>
-      this.client.models.generateContent({
-        model: this.modelName,
-        contents: prompt,
-        config: {
-          temperature: 0.1,
-        },
-      }),
-    );
+    const response = await this.generateWithModelFallback({
+      contents: prompt,
+      config: {
+        temperature: 0.1,
+      },
+    });
 
     return response.text?.trim() || '';
   }
@@ -369,17 +422,14 @@ export class GeminiAiProvider implements AiProvider {
       contextLines,
     ].join('\n');
 
-    const response = await withBackoff(() =>
-      this.client.models.generateContent({
-        model: this.modelName,
-        contents: prompt,
-        config: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema: ragSchema,
-        },
-      }),
-    );
+    const response = await this.generateWithModelFallback({
+      contents: prompt,
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: ragSchema,
+      },
+    });
 
     if (!response.text) {
       throw new Error('Gemini returned an empty memory answer.');
