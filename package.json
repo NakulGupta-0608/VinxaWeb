@@ -1,0 +1,40 @@
+{
+  "name": "meetscribe-ai",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MeetScribe AI — Browser-based live meeting transcription and intelligence platform",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -n \"SERVER,WEB\" -c \"cyan,magenta\" \"npm run dev --workspace=@meetscribe/server\" \"npm run dev --workspace=@meetscribe/web\"",
+    "dev:server": "npm run dev --workspace=@meetscribe/server",
+    "dev:web": "npm run dev --workspace=@meetscribe/web",
+    "dev:create-user": "npm run dev:create-user --workspace=@meetscribe/server",
+    "build": "npm run build --workspace=@meetscribe/shared && npm run build --workspace=@meetscribe/server && npm run build --workspace=@meetscribe/web",
+    "typecheck": "npm run typecheck --workspace=@meetscribe/shared && npm run typecheck --workspace=@meetscribe/server && npm run typecheck --workspace=@meetscribe/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test --workspace=@meetscribe/shared && npm run test --workspace=@meetscribe/server && npm run test --workspace=@meetscribe/web"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "concurrently": "^9.2.1",
+    "eslint": "^9.39.1",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "eslint-plugin-react-refresh": "^0.4.24",
+    "globals": "^17.15.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.47.0",
+    "vitest": "^4.0.14"
+  }
+}
