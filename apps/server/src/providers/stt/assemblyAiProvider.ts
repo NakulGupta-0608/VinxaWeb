@@ -25,6 +25,7 @@ export function buildAssemblyAiUrl(config: SttStreamConfig, model: string): stri
   const params = new URLSearchParams({
     speech_model: model,
     sample_rate: String(config.sampleRate),
+    format_turns: 'true',
   });
 
   if (config.enableDiarization) {
@@ -70,13 +71,18 @@ export function parseAssemblyAiMessage(
     return null;
   }
 
-  const text = (msg.transcript ?? '').trim();
+  const words = msg.words ?? [];
+  const rawTranscript = (msg.transcript ?? '').trim();
+  const wordsFallback = words
+    .map((w) => (w.text ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
+  const text = rawTranscript || wordsFallback;
   if (!text) {
     return null;
   }
 
   const sourceChannel = channelIndex === 1 ? 'tab' : 'mic';
-  const words = msg.words ?? [];
   const startMs = Math.max(0, Math.round(words[0]?.start ?? 0));
   const lastWord = words[words.length - 1];
   const endMs = Math.max(startMs, Math.round(lastWord?.end ?? startMs));

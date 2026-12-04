@@ -108,6 +108,7 @@ describe('STT provider protocol helpers', () => {
       'assemblyai-stt-3-7-realtime',
     );
     expect(url).toContain('speech_model=assemblyai-stt-3-7-realtime');
+    expect(url).toContain('format_turns=true');
     expect(url).toContain('speaker_labels=true');
 
     const seen = new Set<number>();
