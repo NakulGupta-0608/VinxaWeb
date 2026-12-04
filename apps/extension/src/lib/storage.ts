@@ -1,7 +1,17 @@
 import { z } from 'zod';
+import {
+  DEFAULT_PRIVACY_SETTINGS,
+  PrivacySettingsSchema,
+  RecordingConsentRecordSchema,
+  type PrivacySettings,
+  type RecordingConsentRecord,
+  type RecordingLifecycleState,
+} from '@meetscribe/shared';
 import { getChromeApi } from '../chromeTypes';
 
 const SETTINGS_KEY = 'meetscribe_extension_settings_v1';
+const PRIVACY_KEY = 'meetscribe_extension_privacy_v1';
+const CONSENT_KEY = 'meetscribe_extension_consent_v1';
 
 export const ExtensionSettingsSchema = z.object({
   serverUrl: z.string().url().default('http://localhost:4000'),
@@ -31,20 +41,37 @@ export function getDefaultSettings(): ExtensionSettings {
   };
 }
 
+const memoryFallbackStore = new Map<string, unknown>();
+
+async function readStorageKey(key: string): Promise<unknown> {
+  const chromeApi = getChromeApi();
+  if (chromeApi?.storage?.local) {
+    const record = await chromeApi.storage.local.get(key);
+    return record[key];
+  }
+  if (typeof localStorage !== 'undefined') {
+    const text = localStorage.getItem(key);
+    return text ? (JSON.parse(text) as unknown) : null;
+  }
+  return memoryFallbackStore.get(key) ?? null;
+}
+
+async function writeStorageKey(key: string, value: unknown): Promise<void> {
+  const chromeApi = getChromeApi();
+  if (chromeApi?.storage?.local) {
+    await chromeApi.storage.local.set({ [key]: value });
+  } else if (typeof localStorage !== 'undefined') {
+    localStorage.setItem(key, JSON.stringify(value));
+  } else {
+    memoryFallbackStore.set(key, value);
+  }
+}
+
 export async function loadExtensionSettings(): Promise<ExtensionSettings> {
   const defaults = getDefaultSettings();
-  const chromeApi = getChromeApi();
 
   try {
-    let raw: unknown = null;
-    if (chromeApi?.storage?.local) {
-      const record = await chromeApi.storage.local.get(SETTINGS_KEY);
-      raw = record[SETTINGS_KEY];
-    } else if (typeof localStorage !== 'undefined') {
-      const text = localStorage.getItem(SETTINGS_KEY);
-      raw = text ? (JSON.parse(text) as unknown) : null;
-    }
-
+    const raw = await readStorageKey(SETTINGS_KEY);
     const parsed = ExtensionSettingsSchema.safeParse(raw);
     if (!parsed.success) return defaults;
 
@@ -68,13 +95,59 @@ export async function saveExtensionSettings(
     supabaseUrl: settings.supabaseUrl.trim(),
     supabaseAnonKey: settings.supabaseAnonKey.trim(),
   };
-
-  const chromeApi = getChromeApi();
-  if (chromeApi?.storage?.local) {
-    await chromeApi.storage.local.set({ [SETTINGS_KEY]: normalized });
-  } else if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(normalized));
-  }
-
+  await writeStorageKey(SETTINGS_KEY, normalized);
   return normalized;
+}
+
+export async function loadExtensionPrivacySettings(): Promise<PrivacySettings> {
+  try {
+    const raw = await readStorageKey(PRIVACY_KEY);
+    const parsed = PrivacySettingsSchema.safeParse(raw);
+    return parsed.success ? parsed.data : DEFAULT_PRIVACY_SETTINGS;
+  } catch {
+    return DEFAULT_PRIVACY_SETTINGS;
+  }
+}
+
+export async function saveExtensionPrivacySettings(
+  privacy: PrivacySettings,
+): Promise<PrivacySettings> {
+  const validated = PrivacySettingsSchema.parse(privacy);
+  await writeStorageKey(PRIVACY_KEY, validated);
+  return validated;
+}
+
+export const EMPTY_CONSENT_RECORD: RecordingConsentRecord = {
+  granted: false,
+  grantedAt: null,
+  participantNoticeConfirmed: false,
+  scope: null,
+};
+
+export async function loadExtensionConsent(): Promise<RecordingConsentRecord> {
+  try {
+    const raw = await readStorageKey(CONSENT_KEY);
+    const parsed = RecordingConsentRecordSchema.safeParse(raw);
+    return parsed.success ? parsed.data : EMPTY_CONSENT_RECORD;
+  } catch {
+    return EMPTY_CONSENT_RECORD;
+  }
+}
+
+export async function saveExtensionConsent(
+  record: RecordingConsentRecord,
+): Promise<RecordingConsentRecord> {
+  const validated = RecordingConsentRecordSchema.parse(record);
+  await writeStorageKey(CONSENT_KEY, validated);
+  return validated;
+}
+
+export function broadcastExtensionRecordingState(state: RecordingLifecycleState): void {
+  const chromeApi = getChromeApi();
+  void chromeApi?.runtime
+    ?.sendMessage?.({
+      type: 'MEETSCRIBE_RECORDING_STATE_CHANGED',
+      state,
+    })
+    .catch(() => undefined);
 }

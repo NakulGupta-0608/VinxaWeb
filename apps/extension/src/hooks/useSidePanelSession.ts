@@ -11,6 +11,7 @@ export type SidePanelPhase = 'idle' | 'connecting' | 'recording' | 'paused' | 's
 
 export interface LiveTranscriptItem {
   id: string;
+  sequenceNum: number;
   speakerKey: string;
   displayName: string;
   sourceChannel: SourceChannel;
@@ -194,6 +195,7 @@ export function useSidePanelSession(params: { serverUrl: string; accessToken: st
                 ...prev,
                 {
                   id: msg.segmentId,
+                  sequenceNum: msg.sequenceNum,
                   speakerKey: msg.speakerKey,
                   displayName: msg.displayName,
                   sourceChannel: msg.sourceChannel,

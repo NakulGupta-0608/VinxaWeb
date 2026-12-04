@@ -1,10 +1,15 @@
 import crypto from 'node:crypto';
-import type {
-  ActionItemDto,
-  PublicMeetingNotesDto,
-  ShareLinkResponse,
-  StopMeetingResponse,
-  UpdateActionItemRequest,
+import {
+  detectAndRedactPii,
+  type ActionItemDto,
+  type CatchUpRequest,
+  type CatchUpResponse,
+  type ClientRedactedSegment,
+  type PublicMeetingNotesDto,
+  type ShareLinkResponse,
+  type StopMeetingResponse,
+  type StopOrAnalyzeMeetingRequest,
+  type UpdateActionItemRequest,
 } from '@meetscribe/shared';
 import { env } from '../config/env.js';
 import type { IntelligenceRepository } from '../db/intelligenceRepository.js';
@@ -33,6 +38,7 @@ export class IntelligenceService {
     userId: string,
     accessToken: string,
     meetingId: string,
+    options: StopOrAnalyzeMeetingRequest = {},
   ): Promise<StopMeetingResponse> {
     const detail = await this.meetingsRepository.getMeetingDetail(userId, accessToken, meetingId);
     if (!detail) {
@@ -98,12 +104,28 @@ export class IntelligenceService {
     );
 
     const speakerMap = new Map(detail.participants.map((p) => [p.speakerKey, p.displayName]));
+    const redactedMap = new Map<string, string>(
+      (options.redactedSegments ?? []).map((item) => [item.id, item.text]),
+    );
+    const effectiveSegments = detail.segments.map((s) => {
+      let safeText = redactedMap.get(s.id) ?? s.text;
+      if (options.piiRedactedOnDevice && !redactedMap.has(s.id)) {
+        safeText = detectAndRedactPii(safeText, { redact: true }).redactedText;
+      }
+      return {
+        ...s,
+        text: safeText,
+      };
+    });
+    const effectiveRedactedList: ClientRedactedSegment[] = options.piiRedactedOnDevice
+      ? effectiveSegments.map((s) => ({ id: s.id, text: s.text }))
+      : (options.redactedSegments ?? []);
 
     try {
       const rawAnalysis = await aiProvider.generateMeetingIntelligence({
         meetingTitle: detail.meeting.title,
         startedAt: detail.meeting.startedAt,
-        segments: detail.segments.map((s) => ({
+        segments: effectiveSegments.map((s) => ({
           id: s.id,
           speakerName: speakerMap.get(s.speakerKey) ?? s.speakerKey,
           text: s.text,
@@ -114,7 +136,7 @@ export class IntelligenceService {
 
       const grounded = groundAnalysisAgainstSegments(
         rawAnalysis,
-        detail.segments,
+        effectiveSegments,
         aiProvider.modelName,
       );
       grounded.healthSnapshot = healthSnapshot;
@@ -129,7 +151,9 @@ export class IntelligenceService {
 
       if (this.memoryService) {
         try {
-          await this.memoryService.indexMeeting(userId, accessToken, meetingId);
+          await this.memoryService.indexMeeting(userId, accessToken, meetingId, {
+            redactedSegments: effectiveRedactedList,
+          });
         } catch (indexErr) {
           logger.warn('Best-effort meeting memory indexing skipped', {
             meetingId,
@@ -163,6 +187,129 @@ export class IntelligenceService {
         statusCode: 502,
         code: 'INTERNAL_ERROR',
         message: `AI analysis failed: ${message}`,
+      });
+    }
+  }
+
+  public async generateCatchUp(
+    userId: string,
+    accessToken: string,
+    meetingId: string,
+    input: CatchUpRequest = {},
+  ): Promise<CatchUpResponse> {
+    const detail = await this.meetingsRepository.getMeetingDetail(userId, accessToken, meetingId);
+    if (!detail) {
+      throw new AppError({
+        statusCode: 404,
+        code: 'NOT_FOUND',
+        message: 'Meeting not found.',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    if (detail.segments.length === 0) {
+      return {
+        meetingId,
+        generatedAt: nowIso,
+        segmentsAnalyzedCount: 0,
+        lastSequenceNum: 0,
+        incremental: false,
+        isEmpty: true,
+        message: 'No transcript lines have been captured yet. Start speaking or wait a moment.',
+        summary: {
+          meetingOverview: 'No discussion recorded yet for this session.',
+          importantPoints: [],
+          decisionsMade: [],
+          actionItems: [],
+          currentDiscussion: 'Waiting for participants to speak.',
+          pendingQuestions: [],
+        },
+      };
+    }
+
+    const sortedSegments = [...detail.segments].sort((a, b) => a.sequenceNum - b.sequenceNum);
+    const lastSequenceNum = sortedSegments[sortedSegments.length - 1]!.sequenceNum;
+
+    if (
+      input.previousCatchUp &&
+      input.sinceSequenceNum !== undefined &&
+      lastSequenceNum <= input.sinceSequenceNum
+    ) {
+      return {
+        meetingId,
+        generatedAt: nowIso,
+        segmentsAnalyzedCount: sortedSegments.length,
+        lastSequenceNum,
+        incremental: true,
+        isEmpty: false,
+        message: 'Up to date — no new transcript lines since your last Catch Me Up.',
+        summary: input.previousCatchUp,
+      };
+    }
+
+    const aiProvider = this.aiProviderFactory();
+    if (!aiProvider.generateCatchUpSummary) {
+      throw new AppError({
+        statusCode: 503,
+        code: 'PROVIDER_UNCONFIGURED',
+        message: 'Configured AI provider does not support Catch Me Up summarization.',
+      });
+    }
+
+    const speakerMap = new Map(detail.participants.map((p) => [p.speakerKey, p.displayName]));
+    const redactedMap = new Map<string, string>(
+      (input.redactedSegments ?? []).map((item) => [item.id, item.text]),
+    );
+
+    const isIncremental = Boolean(input.previousCatchUp) && input.sinceSequenceNum !== undefined;
+    const targetSegments = isIncremental
+      ? sortedSegments.filter((s) => s.sequenceNum > input.sinceSequenceNum!)
+      : sortedSegments;
+
+    const preparedSegments = targetSegments.map((s) => {
+      let safeText = redactedMap.get(s.id) ?? s.text;
+      if (input.piiRedactedOnDevice && !redactedMap.has(s.id)) {
+        safeText = detectAndRedactPii(safeText, { redact: true }).redactedText;
+      }
+      return {
+        id: s.id,
+        speakerName: speakerMap.get(s.speakerKey) ?? s.speakerKey,
+        text: safeText,
+        startMs: s.startMs,
+        endMs: s.endMs,
+      };
+    });
+
+    const unresolvedQuestions = detail.questions
+      .filter((q) => q.status === 'unanswered')
+      .map((q) => ({ askedBy: q.askedBy, questionText: q.questionText }));
+
+    try {
+      const summary = await aiProvider.generateCatchUpSummary({
+        meetingTitle: detail.meeting.title,
+        startedAt: detail.meeting.startedAt,
+        segments: preparedSegments,
+        previousCatchUp: isIncremental ? input.previousCatchUp : undefined,
+        unresolvedQuestions,
+      });
+
+      return {
+        meetingId,
+        generatedAt: nowIso,
+        segmentsAnalyzedCount: sortedSegments.length,
+        lastSequenceNum,
+        incremental: isIncremental,
+        isEmpty: false,
+        message: null,
+        summary,
+      };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      const message = err instanceof Error ? err.message : 'Catch Me Up generation failed.';
+      throw new AppError({
+        statusCode: 502,
+        code: 'INTERNAL_ERROR',
+        message: `Catch Me Up failed: ${message}`,
       });
     }
   }

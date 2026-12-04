@@ -1,4 +1,5 @@
 import type {
+  ClientRedactedSegment,
   IndexMeetingMemoryResponse,
   MemoryQueryRequest,
   MemoryQueryResponse,
@@ -22,6 +23,7 @@ export class MemoryService {
     userId: string,
     accessToken: string,
     meetingId: string,
+    options: { redactedSegments?: ClientRedactedSegment[] } = {},
   ): Promise<IndexMeetingMemoryResponse> {
     const detail = await this.meetingsRepository.getMeetingDetail(userId, accessToken, meetingId);
     if (!detail) {
@@ -32,7 +34,15 @@ export class MemoryService {
       });
     }
 
-    const chunks = chunkTranscriptSegments(detail.segments, detail.participants);
+    const redactedMap = new Map(
+      (options.redactedSegments ?? []).map((item) => [item.id, item.text]),
+    );
+    const effectiveSegments = detail.segments.map((seg) => ({
+      ...seg,
+      text: redactedMap.get(seg.id) ?? seg.text,
+    }));
+
+    const chunks = chunkTranscriptSegments(effectiveSegments, detail.participants);
     if (chunks.length === 0) {
       await this.memoryRepository.replaceMeetingEmbeddings(userId, accessToken, meetingId, []);
       return { meetingId, indexedChunksCount: 0 };

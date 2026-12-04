@@ -9,27 +9,42 @@ import {
   MonitorSpeaker,
   Pause,
   Play,
+  ShieldOff,
   Sparkles,
   Square,
 } from 'lucide-react';
 import {
+  LocalPiiUnavailableError,
   formatMeetingProviderLabel,
+  mapSessionPhaseToRecordingState,
+  type CatchUpResponse,
   type HandoverContextResponse,
   type MeetingDetailDto,
+  type RecordingConsentRecord,
 } from '@meetscribe/shared';
 import { ApiClientError } from '../api/client';
-import { getMeetingDetail, stopAndAnalyzeMeeting } from '../api/meetings';
+import { generateMeetingCatchUp, getMeetingDetail, stopAndAnalyzeMeeting } from '../api/meetings';
 import { fetchHandoverContext, updatePromise } from '../api/promises';
 import { formatTimestampMs } from '../audio/pcmUtils';
+import { CatchMeUpPanel } from '../components/CatchMeUpPanel';
 import { FloatingCompanionButton } from '../components/FloatingCompanionButton';
 import { HandoverDrawer } from '../components/HandoverDrawer';
 import { HealthMonitorPanel } from '../components/HealthMonitorPanel';
 import { HighlightsPanel, type HighlightItem } from '../components/HighlightsPanel';
 import { LayoutShell } from '../components/LayoutShell';
+import { RecordingConsentModal } from '../components/RecordingConsentModal';
+import { RecordingLedIndicator } from '../components/RecordingLedIndicator';
 import { StatusBadge } from '../components/StatusBadge';
 import { TranscriptList, type TranscriptLineItem } from '../components/TranscriptList';
 import { useAuth } from '../hooks/useAuth';
 import { useLiveTranscription } from '../hooks/useLiveTranscription';
+import {
+  loadWebConsentRecord,
+  processWebSegmentsOnDevice,
+  redactTextForWebDisplay,
+  saveWebConsentRecord,
+  useWebPrivacySettings,
+} from '../lib/privacy';
 
 function VuMeter({ label, level, active }: { label: string; level: number; active: boolean }) {
   const pct = Math.min(100, Math.round(level * 100));
@@ -64,6 +79,13 @@ export function LiveMeetingPage() {
   const [highlightedSegmentId, setHighlightedSegmentId] = useState<string | null>(null);
   const [handover, setHandover] = useState<HandoverContextResponse | null>(null);
   const [handoverLoading, setHandoverLoading] = useState(false);
+  const { privacy } = useWebPrivacySettings();
+  const [consent, setConsent] = useState<RecordingConsentRecord>(() => loadWebConsentRecord());
+  const [consentPending, setConsentPending] = useState(false);
+  const [catchUp, setCatchUp] = useState<CatchUpResponse | null>(null);
+  const [catchUpLoading, setCatchUpLoading] = useState(false);
+  const [catchUpError, setCatchUpError] = useState<string | null>(null);
+  const [piiBanner, setPiiBanner] = useState<string | null>(null);
 
   useEffect(() => {
     if (!accessToken || !id) return;
@@ -121,13 +143,142 @@ export function LiveMeetingPage() {
     initialQuestions: detail?.questions,
   });
 
+  const recordingState = mapSessionPhaseToRecordingState({
+    phase: live.phase,
+    consentPending,
+    hasError: Boolean(live.error || analysisError),
+  });
+
+  const displayedSegments = useMemo(
+    () =>
+      live.segments.map((seg) => ({
+        ...seg,
+        text: redactTextForWebDisplay(seg.text, privacy),
+      })),
+    [live.segments, privacy],
+  );
+
+  const displayedInterim = useMemo(
+    () =>
+      live.interim
+        ? {
+            ...live.interim,
+            text: redactTextForWebDisplay(live.interim.text, privacy),
+          }
+        : null,
+    [live.interim, privacy],
+  );
+
+  function handleRequestStartRecording() {
+    setAnalysisError(null);
+    setConsentPending(true);
+  }
+
+  function handleDeclineConsent() {
+    setConsentPending(false);
+  }
+
+  function handleAcceptConsent(participantNoticeConfirmed: boolean) {
+    const nextConsent: RecordingConsentRecord = {
+      granted: true,
+      grantedAt: new Date().toISOString(),
+      participantNoticeConfirmed,
+      scope: detail?.meeting.captureMode ?? 'mic_and_tab',
+    };
+    saveWebConsentRecord(nextConsent);
+    setConsent(nextConsent);
+    setConsentPending(false);
+    void live.start();
+  }
+
+  async function handleRevokeConsentAndStop() {
+    await live.stop();
+    const revoked: RecordingConsentRecord = {
+      granted: false,
+      grantedAt: null,
+      participantNoticeConfirmed: false,
+      scope: null,
+    };
+    saveWebConsentRecord(revoked);
+    setConsent(revoked);
+  }
+
+  async function handleCatchMeUp() {
+    if (!accessToken || !id) return;
+    setCatchUpLoading(true);
+    setCatchUpError(null);
+    setPiiBanner(null);
+
+    try {
+      const rawSegs = live.segments.map((s) => ({ id: s.id, text: s.text }));
+      let localPii;
+      try {
+        localPii = processWebSegmentsOnDevice(rawSegs, privacy);
+      } catch (piiErr) {
+        if (piiErr instanceof LocalPiiUnavailableError) {
+          setCatchUpError(
+            `${piiErr.message} Catch Me Up paused so unredacted PII is not transmitted externally.`,
+          );
+          return;
+        }
+        throw piiErr;
+      }
+
+      if (localPii.totalMatches > 0 && privacy.redactBeforeExternalAi) {
+        setPiiBanner(
+          `On-device PII shield masked ${localPii.totalMatches} personal item(s) before calling Gemini Catch Me Up.`,
+        );
+      }
+
+      const res = await generateMeetingCatchUp(accessToken, id, {
+        ...(catchUp && !catchUp.isEmpty ? { previousCatchUp: catchUp.summary } : {}),
+        ...(localPii.piiRedactedOnDevice
+          ? {
+              redactedSegments: localPii.redactedPayload,
+              piiRedactedOnDevice: true,
+            }
+          : {}),
+      });
+      setCatchUp(res);
+    } catch (err) {
+      setCatchUpError(
+        err instanceof ApiClientError ? err.message : 'Unable to generate Catch Me Up.',
+      );
+    } finally {
+      setCatchUpLoading(false);
+    }
+  }
+
   async function handleStopAndSummarize() {
     if (!accessToken || !id) return;
     await live.stop();
     setAnalyzing(true);
     setAnalysisError(null);
     try {
-      await stopAndAnalyzeMeeting(accessToken, id);
+      const rawSegs = live.segments.map((s) => ({ id: s.id, text: s.text }));
+      let localPii;
+      try {
+        localPii = processWebSegmentsOnDevice(rawSegs, privacy);
+      } catch (piiErr) {
+        if (piiErr instanceof LocalPiiUnavailableError) {
+          setAnalysisError(
+            `${piiErr.message} External summarization cancelled to protect personal details.`,
+          );
+          return;
+        }
+        throw piiErr;
+      }
+
+      await stopAndAnalyzeMeeting(
+        accessToken,
+        id,
+        localPii.piiRedactedOnDevice
+          ? {
+              redactedSegments: localPii.redactedPayload,
+              piiRedactedOnDevice: true,
+            }
+          : undefined,
+      );
       void navigate(`/meetings/${id}`);
     } catch (err) {
       setAnalysisError(
@@ -172,16 +323,19 @@ export function LiveMeetingPage() {
             Meeting Notes
           </Link>
 
-          <StatusBadge
-            label={
-              analyzing
-                ? 'Analyzing with Gemini...'
-                : live.phase === 'recording'
-                  ? `Live · ${live.sttProvider ?? 'STT'}`
-                  : live.phase.toUpperCase()
-            }
-            variant={analyzing || live.phase === 'paused' ? 'warn' : 'ok'}
-          />
+          <div className="flex items-center gap-3">
+            <RecordingLedIndicator state={recordingState} />
+            <StatusBadge
+              label={
+                analyzing
+                  ? 'Analyzing with Gemini...'
+                  : live.phase === 'recording'
+                    ? `Live · ${live.sttProvider ?? 'STT'}`
+                    : live.phase.toUpperCase()
+              }
+              variant={analyzing || live.phase === 'paused' ? 'warn' : 'ok'}
+            />
+          </div>
         </div>
 
         {loading && <p className="text-sm text-slate-400">Loading meeting studio...</p>}
@@ -265,7 +419,7 @@ export function LiveMeetingPage() {
                 {(live.phase === 'idle' || live.phase === 'stopped') && !analyzing && (
                   <button
                     type="button"
-                    onClick={() => void live.start()}
+                    onClick={handleRequestStartRecording}
                     className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-500"
                   >
                     <Mic className="h-4 w-4" />
@@ -306,15 +460,25 @@ export function LiveMeetingPage() {
                 )}
 
                 {(live.phase === 'recording' || live.phase === 'paused') && (
-                  <button
-                    type="button"
-                    disabled={analyzing}
-                    onClick={() => void handleStopAndSummarize()}
-                    className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500 disabled:opacity-60"
-                  >
-                    <Square className="h-4 w-4" />
-                    Stop &amp; Summarize
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={analyzing}
+                      onClick={() => void handleStopAndSummarize()}
+                      className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-500 disabled:opacity-60"
+                    >
+                      <Square className="h-4 w-4" />
+                      Stop &amp; Summarize
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeConsentAndStop()}
+                      className="inline-flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3.5 py-2 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
+                    >
+                      <ShieldOff className="h-3.5 w-3.5" />
+                      Revoke Consent &amp; Stop
+                    </button>
+                  </>
                 )}
 
                 {live.phase === 'stopped' && live.segments.length > 0 && !analyzing && (
@@ -333,13 +497,15 @@ export function LiveMeetingPage() {
                   platformLabel={formatMeetingProviderLabel(detail.meeting.meetingProvider)}
                   meetingUrl={detail.meeting.meetingUrl}
                   phase={live.phase}
+                  recordingState={recordingState}
                   elapsedSeconds={live.elapsedSeconds}
-                  segments={live.segments}
+                  segments={displayedSegments}
                   health={live.health}
                   analyzing={analyzing}
-                  onStart={() => void live.start()}
+                  onStart={handleRequestStartRecording}
                   onPause={live.pause}
                   onResume={live.resume}
+                  onRevokeConsent={() => void handleRevokeConsentAndStop()}
                   onBookmark={() =>
                     live.createHighlight('Important', highlightNote.trim() || undefined)
                   }
@@ -391,7 +557,31 @@ export function LiveMeetingPage() {
                   ))}
                 </div>
               )}
+              {consent.granted && (
+                <p className="mt-2 text-[11px] text-emerald-300/90">
+                  Recording consent granted ({new Date(consent.grantedAt!).toLocaleTimeString()} ·{' '}
+                  {consent.participantNoticeConfirmed
+                    ? 'Participant notice confirmed'
+                    : 'Local user only'}
+                  )
+                </p>
+              )}
             </section>
+
+            {piiBanner && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-200">
+                {piiBanner}
+              </div>
+            )}
+
+            <CatchMeUpPanel
+              catchUp={catchUp}
+              loading={catchUpLoading}
+              error={catchUpError}
+              disabled={!accessToken}
+              privacy={privacy}
+              onCatchMeUp={() => void handleCatchMeUp()}
+            />
 
             <div className="grid gap-6 lg:grid-cols-3">
               <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg lg:col-span-2">
@@ -405,8 +595,8 @@ export function LiveMeetingPage() {
                 </div>
 
                 <TranscriptList
-                  segments={live.segments}
-                  interim={live.interim}
+                  segments={displayedSegments}
+                  interim={displayedInterim}
                   highlightedSegmentId={highlightedSegmentId}
                   onRenameSpeaker={live.renameSpeaker}
                 />
@@ -424,6 +614,16 @@ export function LiveMeetingPage() {
                 />
               </div>
             </div>
+
+            {consentPending && (
+              <RecordingConsentModal
+                meetingTitle={detail.meeting.title}
+                captureMode={detail.meeting.captureMode}
+                privacy={privacy}
+                onAccept={handleAcceptConsent}
+                onDecline={handleDeclineConsent}
+              />
+            )}
           </>
         )}
       </div>

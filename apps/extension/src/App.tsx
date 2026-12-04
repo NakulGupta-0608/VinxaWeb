@@ -13,24 +13,36 @@ import {
   Play,
   RefreshCw,
   Settings,
+  ShieldOff,
   Sparkles,
   Square,
 } from 'lucide-react';
 import {
+  DEFAULT_PRIVACY_SETTINGS,
+  LocalPiiUnavailableError,
   SUPPORTED_LANGUAGES,
+  mapSessionPhaseToRecordingState,
   type ActionItemDto,
   type CaptureMode,
+  type CatchUpResponse,
   type HandoverContextResponse,
   type MeetingDetailDto,
   type MeetingDto,
+  type PrivacySettings,
   type PromiseDto,
+  type RecordingConsentRecord,
 } from '@meetscribe/shared';
 import { getChromeApi } from './chromeTypes';
+import { CatchMeUpPanel } from './components/CatchMeUpPanel';
+import { PrivacyControlsCard } from './components/PrivacyControlsCard';
+import { RecordingConsentModal } from './components/RecordingConsentModal';
+import { RecordingLedIndicator } from './components/RecordingLedIndicator';
 import { formatElapsedMs, useSidePanelSession } from './hooks/useSidePanelSession';
 import {
   createCompanionSession,
   fetchHandover,
   fetchHealth,
+  generateCatchUp,
   getMeetingDetail,
   listOpenPromises,
   listRecentMeetings,
@@ -39,9 +51,16 @@ import {
   updatePromiseStatus,
 } from './lib/api';
 import { readActiveChromeOrEdgeTab, type DetectedMeetingTab } from './lib/meetingTab';
+import { processSegmentsOnDevice, redactTextForDisplay } from './lib/privacy';
 import {
+  EMPTY_CONSENT_RECORD,
+  broadcastExtensionRecordingState,
   getDefaultSettings,
+  loadExtensionConsent,
+  loadExtensionPrivacySettings,
   loadExtensionSettings,
+  saveExtensionConsent,
+  saveExtensionPrivacySettings,
   saveExtensionSettings,
   type ExtensionSettings,
 } from './lib/storage';
@@ -55,6 +74,13 @@ function isValidSupabaseConfig(url: string, anonKey: string): boolean {
 export function App() {
   const [settings, setSettings] = useState<ExtensionSettings>(() => getDefaultSettings());
   const [settingsForm, setSettingsForm] = useState<ExtensionSettings>(() => getDefaultSettings());
+  const [privacy, setPrivacy] = useState<PrivacySettings>(DEFAULT_PRIVACY_SETTINGS);
+  const [consent, setConsent] = useState<RecordingConsentRecord>(EMPTY_CONSENT_RECORD);
+  const [pendingConsentAction, setPendingConsentAction] = useState<{
+    mode: 'new_session' | 'existing_session';
+    title: string;
+    captureMode: CaptureMode;
+  } | null>(null);
   const [supabase, setSupabase] = useState<SupabaseClient | null>(null);
   const [session, setSession] = useState<Session | null>(null);
 
@@ -85,6 +111,10 @@ export function App() {
 
   const [serverHealthy, setServerHealthy] = useState<boolean | null>(null);
   const [busyAction, setBusyAction] = useState(false);
+  const [catchUp, setCatchUp] = useState<CatchUpResponse | null>(null);
+  const [catchUpLoading, setCatchUpLoading] = useState(false);
+  const [catchUpError, setCatchUpError] = useState<string | null>(null);
+  const [piiLocalNotice, setPiiLocalNotice] = useState<string | null>(null);
   const [highlightNote, setHighlightNote] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,13 +125,25 @@ export function App() {
   const accessToken = session?.access_token ?? null;
   const live = useSidePanelSession({ serverUrl: settings.serverUrl, accessToken });
 
+  const recordingState = mapSessionPhaseToRecordingState({
+    phase: live.phase,
+    consentPending: pendingConsentAction !== null,
+    hasError: Boolean(live.error),
+  });
+
+  useEffect(() => {
+    broadcastExtensionRecordingState(recordingState);
+  }, [recordingState]);
+
   useEffect(() => {
     let cancelled = false;
-    loadExtensionSettings()
-      .then((loaded) => {
+    Promise.all([loadExtensionSettings(), loadExtensionPrivacySettings(), loadExtensionConsent()])
+      .then(([loaded, loadedPrivacy, loadedConsent]) => {
         if (cancelled) return;
         setSettings(loaded);
         setSettingsForm(loaded);
+        setPrivacy(loadedPrivacy);
+        setConsent(loadedConsent);
         if (isValidSupabaseConfig(loaded.supabaseUrl, loaded.supabaseAnonKey)) {
           setSupabase(createClient(loaded.supabaseUrl, loaded.supabaseAnonKey));
         }
@@ -233,18 +275,70 @@ export function App() {
     }
   }
 
-  async function handleStartNoteTaker(e: FormEvent) {
+  async function handleSavePrivacy(nextPrivacy: PrivacySettings) {
+    const saved = await saveExtensionPrivacySettings(nextPrivacy);
+    setPrivacy(saved);
+    setPiiLocalNotice(null);
+  }
+
+  function handleRequestStartNoteTaker(e: FormEvent) {
     e.preventDefault();
     if (!accessToken || !sessionTitle.trim()) return;
-    setBusyAction(true);
     setError(null);
     setStatusMessage(null);
+    setPendingConsentAction({
+      mode: 'new_session',
+      title: sessionTitle.trim(),
+      captureMode,
+    });
+  }
 
+  function handleRequestStartExisting() {
+    if (!activeMeeting) return;
+    setError(null);
+    setPendingConsentAction({
+      mode: 'existing_session',
+      title: activeMeeting.title,
+      captureMode: activeMeeting.captureMode,
+    });
+  }
+
+  function handleDeclineConsent() {
+    setPendingConsentAction(null);
+    setStatusMessage('Recording consent declined. Audio capture did not start.');
+  }
+
+  async function handleAcceptConsent(participantNoticeConfirmed: boolean) {
+    const pending = pendingConsentAction;
+    if (!pending || !accessToken) return;
+
+    const nextConsent: RecordingConsentRecord = {
+      granted: true,
+      grantedAt: new Date().toISOString(),
+      participantNoticeConfirmed,
+      scope: pending.captureMode,
+    };
+    await saveExtensionConsent(nextConsent);
+    setConsent(nextConsent);
+    setPendingConsentAction(null);
+
+    if (pending.mode === 'existing_session' && activeMeeting) {
+      await live.start({
+        meetingId: activeMeeting.id,
+        languageCode: activeMeeting.languageCode,
+        captureMode: activeMeeting.captureMode,
+      });
+      return;
+    }
+
+    setBusyAction(true);
+    setCatchUp(null);
+    setCatchUpError(null);
     try {
       const created = await createCompanionSession(settings.serverUrl, accessToken, {
-        title: sessionTitle.trim(),
+        title: pending.title,
         languageCode,
-        captureMode,
+        captureMode: pending.captureMode,
         ...(meetingUrlInput.trim() ? { meetingUrl: meetingUrlInput.trim() } : {}),
       });
       setActiveMeeting(created);
@@ -263,13 +357,90 @@ export function App() {
     }
   }
 
+  async function handleRevokeConsentAndStop() {
+    await live.stop();
+    const revoked = await saveExtensionConsent(EMPTY_CONSENT_RECORD);
+    setConsent(revoked);
+    setStatusMessage('Recording consent revoked and audio capture stopped.');
+  }
+
+  async function handleCatchMeUp() {
+    if (!accessToken || !activeMeeting) return;
+    setCatchUpLoading(true);
+    setCatchUpError(null);
+    setPiiLocalNotice(null);
+
+    try {
+      const rawSegments = live.segments.map((s) => ({ id: s.id, text: s.text }));
+      let localResult;
+      try {
+        localResult = processSegmentsOnDevice(rawSegments, privacy);
+      } catch (piiErr) {
+        if (piiErr instanceof LocalPiiUnavailableError) {
+          setCatchUpError(
+            `${piiErr.message} External AI Catch Me Up was paused to protect your privacy.`,
+          );
+          return;
+        }
+        throw piiErr;
+      }
+
+      if (localResult.totalMatches > 0 && privacy.redactBeforeExternalAi) {
+        setPiiLocalNotice(
+          `On-device scanner redacted ${localResult.totalMatches} sensitive item(s) before Gemini Catch Me Up.`,
+        );
+      }
+
+      const res = await generateCatchUp(settings.serverUrl, accessToken, activeMeeting.id, {
+        ...(catchUp && !catchUp.isEmpty
+          ? { previousCatchUp: catchUp.summary, sinceSequenceNum: catchUp.lastSequenceNum }
+          : {}),
+        ...(localResult.piiRedactedOnDevice
+          ? {
+              redactedSegments: localResult.redactedPayload,
+              piiRedactedOnDevice: true,
+            }
+          : {}),
+      });
+      setCatchUp(res);
+    } catch (err) {
+      setCatchUpError(err instanceof Error ? err.message : 'Unable to generate Catch Me Up.');
+    } finally {
+      setCatchUpLoading(false);
+    }
+  }
+
   async function handleStopAndSummarize() {
     if (!accessToken || !activeMeeting) return;
     setBusyAction(true);
     setError(null);
     try {
       await live.stop();
-      await stopAndSummarize(settings.serverUrl, accessToken, activeMeeting.id);
+      const rawSegments = live.segments.map((s) => ({ id: s.id, text: s.text }));
+      let localResult;
+      try {
+        localResult = processSegmentsOnDevice(rawSegments, privacy);
+      } catch (piiErr) {
+        if (piiErr instanceof LocalPiiUnavailableError) {
+          setError(
+            `${piiErr.message} Summary upload cancelled so raw personal details are not sent externally.`,
+          );
+          return;
+        }
+        throw piiErr;
+      }
+
+      await stopAndSummarize(
+        settings.serverUrl,
+        accessToken,
+        activeMeeting.id,
+        localResult.piiRedactedOnDevice
+          ? {
+              redactedSegments: localResult.redactedPayload,
+              piiRedactedOnDevice: true,
+            }
+          : undefined,
+      );
       const updatedDetail = await getMeetingDetail(
         settings.serverUrl,
         accessToken,
@@ -422,6 +593,7 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <RecordingLedIndicator state={recordingState} compact />
             <span
               className={`h-2 w-2 rounded-full ${
                 serverHealthy === true
@@ -493,74 +665,82 @@ export function App() {
         )}
 
         {activeNav === 'settings' ? (
-          <form
-            onSubmit={(e) => void handleSaveSettings(e)}
-            className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-semibold text-white">Extension Connection</h2>
-              {session && (
-                <button
-                  type="button"
-                  onClick={() => setActiveNav('capture')}
-                  className="text-[11px] text-indigo-400 hover:underline"
-                >
-                  Back
-                </button>
-              )}
-            </div>
+          <div className="space-y-3">
+            <PrivacyControlsCard
+              privacy={privacy}
+              onChange={(next) => void handleSavePrivacy(next)}
+              compact
+            />
 
-            <div>
-              <label className="block text-[11px] text-slate-300">Server API URL</label>
-              <input
-                type="url"
-                required
-                value={settingsForm.serverUrl}
-                onChange={(e) => setSettingsForm((p) => ({ ...p, serverUrl: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-300">Web App URL</label>
-              <input
-                type="url"
-                required
-                value={settingsForm.webAppUrl}
-                onChange={(e) => setSettingsForm((p) => ({ ...p, webAppUrl: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-300">Supabase Project URL</label>
-              <input
-                type="url"
-                value={settingsForm.supabaseUrl}
-                onChange={(e) => setSettingsForm((p) => ({ ...p, supabaseUrl: e.target.value }))}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] text-slate-300">Supabase Anon Key</label>
-              <input
-                type="password"
-                value={settingsForm.supabaseAnonKey}
-                onChange={(e) =>
-                  setSettingsForm((p) => ({ ...p, supabaseAnonKey: e.target.value }))
-                }
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+            <form
+              onSubmit={(e) => void handleSaveSettings(e)}
+              className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5"
             >
-              Save Connection
-            </button>
-          </form>
+              <div className="flex items-center justify-between">
+                <h2 className="text-xs font-semibold text-white">Extension Connection</h2>
+                {session && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('capture')}
+                    className="text-[11px] text-indigo-400 hover:underline"
+                  >
+                    Back
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300">Server API URL</label>
+                <input
+                  type="url"
+                  required
+                  value={settingsForm.serverUrl}
+                  onChange={(e) => setSettingsForm((p) => ({ ...p, serverUrl: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300">Web App URL</label>
+                <input
+                  type="url"
+                  required
+                  value={settingsForm.webAppUrl}
+                  onChange={(e) => setSettingsForm((p) => ({ ...p, webAppUrl: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300">Supabase Project URL</label>
+                <input
+                  type="url"
+                  value={settingsForm.supabaseUrl}
+                  onChange={(e) => setSettingsForm((p) => ({ ...p, supabaseUrl: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-slate-300">Supabase Anon Key</label>
+                <input
+                  type="password"
+                  value={settingsForm.supabaseAnonKey}
+                  onChange={(e) =>
+                    setSettingsForm((p) => ({ ...p, supabaseAnonKey: e.target.value }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                Save Connection
+              </button>
+            </form>
+          </div>
         ) : !session ? (
           <form
             onSubmit={(e) => void handleSignIn(e)}
@@ -595,6 +775,14 @@ export function App() {
               {authBusy ? 'Signing in...' : 'Sign In'}
             </button>
           </form>
+        ) : pendingConsentAction ? (
+          <RecordingConsentModal
+            meetingTitle={pendingConsentAction.title}
+            captureMode={pendingConsentAction.captureMode}
+            privacy={privacy}
+            onAccept={(confirmed) => void handleAcceptConsent(confirmed)}
+            onDecline={handleDeclineConsent}
+          />
         ) : activeNav === 'capture' ? (
           <div className="space-y-3">
             <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3">
@@ -628,7 +816,7 @@ export function App() {
             </div>
 
             <form
-              onSubmit={(e) => void handleStartNoteTaker(e)}
+              onSubmit={handleRequestStartNoteTaker}
               className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5"
             >
               <div>
@@ -732,12 +920,17 @@ export function App() {
             )}
 
             <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
                   <p className="truncate text-xs font-semibold text-white">
                     {activeMeeting?.title ?? 'No active note session'}
                   </p>
-                  <p className="text-[11px] text-slate-400">State: {live.phase.toUpperCase()}</p>
+                  <div className="mt-1 flex items-center gap-2">
+                    <RecordingLedIndicator state={recordingState} compact />
+                    {consent.grantedAt && (
+                      <span className="text-[10px] text-emerald-300/90">Consent active</span>
+                    )}
+                  </div>
                 </div>
                 <span className="font-mono text-base font-bold text-white">
                   {formatElapsedMs(live.elapsedSeconds * 1000)}
@@ -757,13 +950,7 @@ export function App() {
                 {activeMeeting && (live.phase === 'idle' || live.phase === 'stopped') && (
                   <button
                     type="button"
-                    onClick={() =>
-                      void live.start({
-                        meetingId: activeMeeting.id,
-                        languageCode: activeMeeting.languageCode,
-                        captureMode: activeMeeting.captureMode,
-                      })
-                    }
+                    onClick={handleRequestStartExisting}
                     className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
                   >
                     <Mic className="h-3.5 w-3.5" />
@@ -791,15 +978,25 @@ export function App() {
                   </button>
                 )}
                 {(live.phase === 'recording' || live.phase === 'paused') && (
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => void handleStopAndSummarize()}
-                    className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
-                  >
-                    <Square className="h-3.5 w-3.5" />
-                    {busyAction ? 'Summarizing...' : 'Stop & Summarize'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => void handleStopAndSummarize()}
+                      className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      {busyAction ? 'Summarizing...' : 'Stop & Summarize'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRevokeConsentAndStop()}
+                      className="inline-flex w-full items-center justify-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20"
+                    >
+                      <ShieldOff className="h-3 w-3" />
+                      Revoke Consent &amp; Stop Recording
+                    </button>
+                  </>
                 )}
               </div>
 
@@ -831,6 +1028,23 @@ export function App() {
               </div>
             )}
 
+            {piiLocalNotice && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2 text-[11px] text-emerald-200">
+                {piiLocalNotice}
+              </div>
+            )}
+
+            {activeMeeting && (
+              <CatchMeUpPanel
+                catchUp={catchUp}
+                loading={catchUpLoading}
+                error={catchUpError}
+                disabled={!accessToken}
+                privacy={privacy}
+                onCatchMeUp={() => void handleCatchMeUp()}
+              />
+            )}
+
             <div className="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
               {live.segments.length === 0 && !live.interimText ? (
                 <p className="text-xs text-slate-400">
@@ -847,11 +1061,15 @@ export function App() {
                         <span className="font-semibold text-indigo-300">{seg.displayName}</span>
                         <span className="font-mono">{formatElapsedMs(seg.startMs)}</span>
                       </div>
-                      <p className="mt-0.5 text-slate-200">{seg.text}</p>
+                      <p className="mt-0.5 text-slate-200">
+                        {redactTextForDisplay(seg.text, privacy)}
+                      </p>
                     </div>
                   ))}
                   {live.interimText && (
-                    <p className="text-xs italic text-slate-400">{live.interimText}</p>
+                    <p className="text-xs italic text-slate-400">
+                      {redactTextForDisplay(live.interimText, privacy)}
+                    </p>
                   )}
                 </>
               )}
@@ -881,7 +1099,7 @@ export function App() {
                   </div>
                   {detail.summary ? (
                     <div className="mt-2 space-y-2 text-xs text-slate-200">
-                      <p>{detail.summary.overview}</p>
+                      <p>{redactTextForDisplay(detail.summary.overview, privacy)}</p>
                       {detail.summary.keyTopics.length > 0 && (
                         <div className="flex flex-wrap gap-1">
                           {detail.summary.keyTopics.map((topic) => (

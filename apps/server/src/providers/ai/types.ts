@@ -1,4 +1,4 @@
-import type { AiMeetingAnalysis, TranscriptSegmentDto } from '@meetscribe/shared';
+import type { AiMeetingAnalysis, CatchUpSummary, TranscriptSegmentDto } from '@meetscribe/shared';
 
 export interface AnalysisTranscriptSegment {
   id: string;
@@ -68,6 +68,14 @@ export interface HandoverBriefInput {
   unresolvedQuestions: Array<{ askedBy: string; questionText: string }>;
 }
 
+export interface CatchUpInput {
+  meetingTitle: string;
+  startedAt: string;
+  segments: AnalysisTranscriptSegment[];
+  previousCatchUp?: CatchUpSummary;
+  unresolvedQuestions?: Array<{ askedBy: string; questionText: string }>;
+}
+
 export interface RetrievedMemoryChunk {
   meetingId: string;
   meetingTitle: string;
@@ -87,6 +95,7 @@ export interface AiProvider {
   readonly name: 'gemini';
   readonly modelName: string;
   generateMeetingIntelligence(input: MeetingAnalysisInput): Promise<AiMeetingAnalysis>;
+  generateCatchUpSummary?(input: CatchUpInput): Promise<CatchUpSummary>;
   generateHandoverBrief?(input: HandoverBriefInput): Promise<string>;
   embedTexts(texts: string[], dimensions?: number): Promise<number[][]>;
   answerMemoryQuestion(input: {

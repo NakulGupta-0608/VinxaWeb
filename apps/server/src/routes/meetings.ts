@@ -1,14 +1,17 @@
 import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import {
+  CatchUpRequestSchema,
   CreateHighlightRequestSchema,
   CreateMeetingRequestSchema,
   HandoverContextQuerySchema,
   ListMeetingsQuerySchema,
   RenameParticipantRequestSchema,
+  StopOrAnalyzeMeetingRequestSchema,
   UpdateMeetingRequestSchema,
   UpdateQuestionStatusRequestSchema,
   UuidSchema,
+  type CatchUpRequest,
   type CreateHighlightRequest,
   type CreateMeetingRequest,
   type HandoverContextQuery,
@@ -170,10 +173,12 @@ export function createMeetingsRouter(deps: {
       try {
         const auth = req.auth!;
         const { id } = req.validatedParams as { id: string };
+        const parsedBody = StopOrAnalyzeMeetingRequestSchema.parse(req.body ?? {});
         const result = await intelligenceService.stopAndAnalyzeMeeting(
           auth.userId,
           auth.accessToken,
           id,
+          parsedBody,
         );
         res.status(200).json(result);
       } catch (err) {
@@ -188,10 +193,34 @@ export function createMeetingsRouter(deps: {
         try {
           const auth = req.auth!;
           const { id } = req.validatedParams as { id: string };
+          const parsedBody = StopOrAnalyzeMeetingRequestSchema.parse(req.body ?? {});
           const result = await intelligenceService.stopAndAnalyzeMeeting(
             auth.userId,
             auth.accessToken,
             id,
+            parsedBody,
+          );
+          res.status(200).json(result);
+        } catch (err) {
+          next(err);
+        }
+      },
+    );
+
+    router.post(
+      '/:id/catch-up',
+      validateParams(MeetingParamsSchema),
+      validateBody(CatchUpRequestSchema),
+      async (req, res, next) => {
+        try {
+          const auth = req.auth!;
+          const { id } = req.validatedParams as { id: string };
+          const body = req.validatedBody as CatchUpRequest;
+          const result = await intelligenceService.generateCatchUp(
+            auth.userId,
+            auth.accessToken,
+            id,
+            body,
           );
           res.status(200).json(result);
         } catch (err) {

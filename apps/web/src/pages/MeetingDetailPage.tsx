@@ -16,8 +16,10 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  LocalPiiUnavailableError,
   formatMeetingProviderLabel,
   type ActionItemDto,
+  type CatchUpResponse,
   type IntegrationDto,
   type MeetingDetailDto,
   type MeetingQuestionDto,
@@ -29,6 +31,7 @@ import { exportActionItem, listIntegrations } from '../api/integrations';
 import {
   createShareLink,
   deleteHighlight,
+  generateMeetingCatchUp,
   getMeetingDetail,
   regenerateMeetingSummary,
   renameParticipant,
@@ -40,12 +43,18 @@ import {
 import { indexMeetingMemory } from '../api/memory';
 import { updatePromise } from '../api/promises';
 import { formatTimestampMs } from '../audio/pcmUtils';
+import { CatchMeUpPanel } from '../components/CatchMeUpPanel';
 import { HealthMonitorPanel } from '../components/HealthMonitorPanel';
 import { HighlightsPanel, type HighlightItem } from '../components/HighlightsPanel';
 import { LayoutShell } from '../components/LayoutShell';
 import { StatusBadge } from '../components/StatusBadge';
 import { TranscriptList, type TranscriptLineItem } from '../components/TranscriptList';
 import { useAuth } from '../hooks/useAuth';
+import {
+  processWebSegmentsOnDevice,
+  redactTextForWebDisplay,
+  useWebPrivacySettings,
+} from '../lib/privacy';
 
 export function MeetingDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -64,6 +73,10 @@ export function MeetingDetailPage() {
   const [integrations, setIntegrations] = useState<IntegrationDto[]>([]);
   const [selectedIntegrationId, setSelectedIntegrationId] = useState<string>('');
   const [exportingItemId, setExportingItemId] = useState<string | null>(null);
+  const [catchUp, setCatchUp] = useState<CatchUpResponse | null>(null);
+  const [catchUpLoading, setCatchUpLoading] = useState(false);
+  const [catchUpError, setCatchUpError] = useState<string | null>(null);
+  const { privacy } = useWebPrivacySettings();
   const [error, setError] = useState<string | null>(null);
 
   const loadDetail = useCallback(async () => {
@@ -125,12 +138,60 @@ export function MeetingDetailPage() {
     setRegenerating(true);
     setError(null);
     try {
-      await regenerateMeetingSummary(accessToken, id);
+      const rawSegs = (detail?.segments ?? []).map((s) => ({ id: s.id, text: s.text }));
+      const localPii = processWebSegmentsOnDevice(rawSegs, privacy);
+      await regenerateMeetingSummary(
+        accessToken,
+        id,
+        localPii.piiRedactedOnDevice
+          ? {
+              redactedSegments: localPii.redactedPayload,
+              piiRedactedOnDevice: true,
+            }
+          : undefined,
+      );
       await loadDetail();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Failed to regenerate summary.');
     } finally {
       setRegenerating(false);
+    }
+  }
+
+  async function handleCatchMeUp() {
+    if (!accessToken || !id) return;
+    setCatchUpLoading(true);
+    setCatchUpError(null);
+    try {
+      const rawSegs = (detail?.segments ?? []).map((s) => ({ id: s.id, text: s.text }));
+      let localPii;
+      try {
+        localPii = processWebSegmentsOnDevice(rawSegs, privacy);
+      } catch (piiErr) {
+        if (piiErr instanceof LocalPiiUnavailableError) {
+          setCatchUpError(piiErr.message);
+          return;
+        }
+        throw piiErr;
+      }
+      const res = await generateMeetingCatchUp(accessToken, id, {
+        ...(catchUp && !catchUp.isEmpty
+          ? { previousCatchUp: catchUp.summary, sinceSequenceNum: catchUp.lastSequenceNum }
+          : {}),
+        ...(localPii.piiRedactedOnDevice
+          ? {
+              redactedSegments: localPii.redactedPayload,
+              piiRedactedOnDevice: true,
+            }
+          : {}),
+      });
+      setCatchUp(res);
+    } catch (err) {
+      setCatchUpError(
+        err instanceof ApiClientError ? err.message : 'Failed to generate Catch Me Up.',
+      );
+    } finally {
+      setCatchUpLoading(false);
     }
   }
 
@@ -562,7 +623,7 @@ export function MeetingDetailPage() {
               {detail.summary ? (
                 <div className="mt-4 space-y-4">
                   <p className="text-sm leading-relaxed text-slate-200">
-                    {detail.summary.overview}
+                    {redactTextForWebDisplay(detail.summary.overview, privacy)}
                   </p>
                   {detail.summary.keyTopics.length > 0 && (
                     <div className="flex flex-wrap gap-2">
@@ -585,6 +646,15 @@ export function MeetingDetailPage() {
                 </p>
               )}
             </section>
+
+            <CatchMeUpPanel
+              catchUp={catchUp}
+              loading={catchUpLoading}
+              error={catchUpError}
+              disabled={!accessToken}
+              privacy={privacy}
+              onCatchMeUp={() => void handleCatchMeUp()}
+            />
 
             <div className="grid gap-6 lg:grid-cols-2">
               <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg">

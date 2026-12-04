@@ -7,6 +7,8 @@ export interface ExtensionTabInfo {
 
 export interface ChromeExtensionRuntimeApi {
   action?: {
+    setBadgeText?: (details: { text: string }) => Promise<void>;
+    setBadgeBackgroundColor?: (details: { color: string }) => Promise<void>;
     onClicked?: {
       addListener: (listener: (tab: ExtensionTabInfo & { windowId?: number }) => void) => void;
     };

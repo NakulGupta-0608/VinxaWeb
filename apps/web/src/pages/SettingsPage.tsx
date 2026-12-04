@@ -25,11 +25,14 @@ import {
   testIntegration,
 } from '../api/integrations';
 import { LayoutShell } from '../components/LayoutShell';
+import { PrivacyControlsCard } from '../components/PrivacyControlsCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { useAuth } from '../hooks/useAuth';
+import { useWebPrivacySettings } from '../lib/privacy';
 
 export function SettingsPage() {
   const { accessToken } = useAuth();
+  const { privacy, updatePrivacy } = useWebPrivacySettings();
   const [integrations, setIntegrations] = useState<IntegrationDto[]>([]);
   const [deliveries, setDeliveries] = useState<WebhookDeliveryDto[]>([]);
   const [loading, setLoading] = useState(Boolean(accessToken));
@@ -183,6 +186,14 @@ export function SettingsPage() {
             {banner}
           </div>
         )}
+
+        <PrivacyControlsCard
+          privacy={privacy}
+          onChange={(next) => {
+            updatePrivacy(next);
+            setBanner('On-device privacy and PII redaction preferences saved.');
+          }}
+        />
 
         <div className="grid gap-6 lg:grid-cols-12">
           <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-lg lg:col-span-5">

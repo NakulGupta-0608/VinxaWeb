@@ -1,10 +1,15 @@
 import { GoogleGenAI, Type, type Schema } from '@google/genai';
 import { z } from 'zod';
-import type { AiMeetingAnalysis } from '@meetscribe/shared';
+import {
+  CatchUpSummarySchema,
+  type AiMeetingAnalysis,
+  type CatchUpSummary,
+} from '@meetscribe/shared';
 import { parseAndValidateAiJson } from './grounding.js';
 import type {
   AiProvider,
   AnalysisTranscriptSegment,
+  CatchUpInput,
   HandoverBriefInput,
   MeetingAnalysisInput,
   MemoryRagAnswer,
@@ -82,6 +87,47 @@ const MEETING_ANALYSIS_RESPONSE_SCHEMA: Schema = {
         },
       },
     },
+  },
+};
+
+const CATCH_UP_RESPONSE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: [
+    'meetingOverview',
+    'importantPoints',
+    'decisionsMade',
+    'actionItems',
+    'currentDiscussion',
+    'pendingQuestions',
+  ],
+  properties: {
+    meetingOverview: { type: Type.STRING },
+    importantPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+    decisionsMade: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        required: ['statement', 'status'],
+        properties: {
+          statement: { type: Type.STRING },
+          status: { type: Type.STRING, enum: ['confirmed', 'tentative'] },
+        },
+      },
+    },
+    actionItems: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        required: ['task'],
+        properties: {
+          task: { type: Type.STRING },
+          owner: { type: Type.STRING, nullable: true },
+          deadline: { type: Type.STRING, nullable: true },
+        },
+      },
+    },
+    currentDiscussion: { type: Type.STRING },
+    pendingQuestions: { type: Type.ARRAY, items: { type: Type.STRING } },
   },
 };
 
@@ -256,6 +302,82 @@ export class GeminiAiProvider implements AiProvider {
     }
 
     return parseAndValidateAiJson(text);
+  }
+
+  private async runCatchUpBlock(params: {
+    meetingTitle: string;
+    startedAt: string;
+    formattedTranscript: string;
+    previousCatchUp?: CatchUpSummary;
+    unresolvedQuestions?: Array<{ askedBy: string; questionText: string }>;
+  }): Promise<CatchUpSummary> {
+    const promptLines = [
+      'You are MeetScribe AI generating a concise "Catch Me Up" briefing for a participant who joined late or lost focus.',
+      'Follow these rules strictly:',
+      '1. Use ONLY facts explicitly present in the transcript below (and prior catch-up state if given). Never fabricate decisions, tasks, deadlines, or names.',
+      '2. Preserve speaker/participant names as written.',
+      '3. Distinguish finalized/agreed decisions ("confirmed") from proposals/suggestions still under discussion ("tentative").',
+      '4. Do NOT repeat the transcript verbatim; synthesize concisely so it can be scanned in 15 seconds.',
+      '5. In currentDiscussion, summarize what participants are discussing in the most recent lines right now and what they are trying to resolve.',
+      '',
+      `Meeting Title: ${params.meetingTitle}`,
+      `Started At: ${params.startedAt}`,
+    ];
+
+    if (params.previousCatchUp) {
+      promptLines.push(
+        '',
+        'Prior Catch-Up Summary So Far (update and merge with the new transcript lines below):',
+        JSON.stringify(params.previousCatchUp),
+      );
+    }
+
+    if (params.unresolvedQuestions && params.unresolvedQuestions.length > 0) {
+      promptLines.push(
+        '',
+        'Detected Unresolved Questions:',
+        ...params.unresolvedQuestions.map((q) => `- ${q.askedBy}: ${q.questionText}`),
+      );
+    }
+
+    promptLines.push('', 'Transcript Lines:', params.formattedTranscript);
+
+    const response = await this.generateWithModelFallback({
+      contents: promptLines.join('\n'),
+      config: {
+        temperature: 0.1,
+        responseMimeType: 'application/json',
+        responseSchema: CATCH_UP_RESPONSE_SCHEMA,
+      },
+    });
+
+    if (!response.text) {
+      throw new Error('Gemini returned an empty Catch Me Up summary.');
+    }
+
+    return CatchUpSummarySchema.parse(JSON.parse(response.text));
+  }
+
+  public async generateCatchUpSummary(input: CatchUpInput): Promise<CatchUpSummary> {
+    const chunks = chunkSegmentsByCharBudget(input.segments, CHUNK_CHAR_BUDGET);
+    if (chunks.length === 0) {
+      throw new Error('Cannot generate Catch Me Up summary without transcript segments.');
+    }
+
+    let rolling: CatchUpSummary | undefined = input.previousCatchUp;
+    for (let i = 0; i < chunks.length; i += 1) {
+      const chunk = chunks[i]!;
+      const isLast = i === chunks.length - 1;
+      rolling = await this.runCatchUpBlock({
+        meetingTitle: input.meetingTitle,
+        startedAt: input.startedAt,
+        formattedTranscript: formatSegmentsForPrompt(chunk),
+        previousCatchUp: rolling,
+        unresolvedQuestions: isLast ? input.unresolvedQuestions : undefined,
+      });
+    }
+
+    return rolling!;
   }
 
   public async generateMeetingIntelligence(

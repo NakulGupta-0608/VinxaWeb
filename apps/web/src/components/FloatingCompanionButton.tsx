@@ -1,9 +1,19 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bookmark, ExternalLink, Pause, PictureInPicture2, Play, Sparkles, X } from 'lucide-react';
-import type { WsHealthUpdateEvent } from '@meetscribe/shared';
+import {
+  Bookmark,
+  ExternalLink,
+  Pause,
+  PictureInPicture2,
+  Play,
+  ShieldOff,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import type { RecordingLifecycleState, WsHealthUpdateEvent } from '@meetscribe/shared';
 import { formatTimestampMs } from '../audio/pcmUtils';
 import type { LiveSessionPhase } from '../hooks/useLiveTranscription';
+import { RecordingLedIndicator } from './RecordingLedIndicator';
 import type { TranscriptLineItem } from './TranscriptList';
 
 interface DocumentPictureInPictureApi {
@@ -15,6 +25,7 @@ interface FloatingCompanionButtonProps {
   platformLabel: string;
   meetingUrl: string | null;
   phase: LiveSessionPhase;
+  recordingState: RecordingLifecycleState;
   elapsedSeconds: number;
   segments: TranscriptLineItem[];
   health: Omit<WsHealthUpdateEvent, 'type'> | null;
@@ -22,6 +33,7 @@ interface FloatingCompanionButtonProps {
   onStart: () => void;
   onPause: () => void;
   onResume: () => void;
+  onRevokeConsent: () => void;
   onBookmark: () => void;
   onStopAndSummarize: () => void;
 }
@@ -45,6 +57,7 @@ export function FloatingCompanionButton(props: FloatingCompanionButtonProps) {
     platformLabel,
     meetingUrl,
     phase,
+    recordingState,
     elapsedSeconds,
     segments,
     health,
@@ -52,6 +65,7 @@ export function FloatingCompanionButton(props: FloatingCompanionButtonProps) {
     onStart,
     onPause,
     onResume,
+    onRevokeConsent,
     onBookmark,
     onStopAndSummarize,
   } = props;
@@ -134,7 +148,8 @@ export function FloatingCompanionButton(props: FloatingCompanionButtonProps) {
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-2.5">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <RecordingLedIndicator state={recordingState} compact />
                     <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-300">
                       {platformLabel}
                     </span>
@@ -203,6 +218,14 @@ export function FloatingCompanionButton(props: FloatingCompanionButtonProps) {
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                       {analyzing ? 'Summarizing...' : 'Stop & Summarize'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onRevokeConsent}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-xs font-medium text-rose-200"
+                    >
+                      <ShieldOff className="h-3.5 w-3.5" />
+                      Revoke
                     </button>
                   </>
                 )}

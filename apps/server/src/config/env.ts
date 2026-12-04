@@ -45,7 +45,7 @@ const envSchema = z
     DEEPGRAM_API_KEY: optionalNonEmptyString,
     DEEPGRAM_MODEL: z.string().default('nova-3'),
     ASSEMBLYAI_API_KEY: optionalNonEmptyString,
-    ASSEMBLYAI_MODEL: z.string().default('assemblyai-stt-3-7-realtime'),
+    ASSEMBLYAI_MODEL: z.string().default('universal-streaming-multilingual'),
 
     AI_PROVIDER: z.literal('gemini').default('gemini'),
     GEMINI_API_KEY: optionalNonEmptyString,

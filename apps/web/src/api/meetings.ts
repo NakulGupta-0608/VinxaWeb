@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ActionItemDtoSchema,
+  CatchUpResponseSchema,
   HighlightDtoSchema,
   ListMeetingSeriesResponseSchema,
   ListMeetingsResponseSchema,
@@ -13,6 +14,8 @@ import {
   ShareLinkResponseSchema,
   StopMeetingResponseSchema,
   type ActionItemDto,
+  type CatchUpRequest,
+  type CatchUpResponse,
   type CreateHighlightRequest,
   type CreateMeetingRequest,
   type CreateMeetingSeriesRequest,
@@ -27,6 +30,7 @@ import {
   type PublicMeetingNotesDto,
   type ShareLinkResponse,
   type StopMeetingResponse,
+  type StopOrAnalyzeMeetingRequest,
   type UpdateActionItemRequest,
   type UpdateMeetingRequest,
   type UpdateQuestionStatusRequest,
@@ -128,20 +132,36 @@ export async function renameParticipant(
 export async function stopAndAnalyzeMeeting(
   accessToken: string,
   meetingId: string,
+  payload?: StopOrAnalyzeMeetingRequest,
 ): Promise<StopMeetingResponse> {
   return apiRequest(`/meetings/${meetingId}/stop`, StopMeetingResponseSchema, {
     method: 'POST',
     accessToken,
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
   });
 }
 
 export async function regenerateMeetingSummary(
   accessToken: string,
   meetingId: string,
+  payload?: StopOrAnalyzeMeetingRequest,
 ): Promise<StopMeetingResponse> {
   return apiRequest(`/meetings/${meetingId}/summary/regenerate`, StopMeetingResponseSchema, {
     method: 'POST',
     accessToken,
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  });
+}
+
+export async function generateMeetingCatchUp(
+  accessToken: string,
+  meetingId: string,
+  payload: CatchUpRequest = {},
+): Promise<CatchUpResponse> {
+  return apiRequest(`/meetings/${meetingId}/catch-up`, CatchUpResponseSchema, {
+    method: 'POST',
+    accessToken,
+    body: JSON.stringify(payload),
   });
 }
 

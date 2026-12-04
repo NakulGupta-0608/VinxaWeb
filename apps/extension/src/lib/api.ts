@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import {
   ActionItemDtoSchema,
   ApiErrorEnvelopeSchema,
+  CatchUpResponseSchema,
   HandoverContextResponseSchema,
   HealthResponseSchema,
   ListMeetingsResponseSchema,
@@ -11,6 +12,8 @@ import {
   PromiseDtoSchema,
   StopMeetingResponseSchema,
   type ActionItemDto,
+  type CatchUpRequest,
+  type CatchUpResponse,
   type CreateMeetingRequest,
   type HandoverContextResponse,
   type HealthResponse,
@@ -21,6 +24,7 @@ import {
   type PromiseDto,
   type PromiseStatus,
   type StopMeetingResponse,
+  type StopOrAnalyzeMeetingRequest,
   type UpdateActionItemRequest,
 } from '@meetscribe/shared';
 
@@ -96,10 +100,25 @@ export function stopAndSummarize(
   serverUrl: string,
   accessToken: string,
   meetingId: string,
+  payload?: StopOrAnalyzeMeetingRequest,
 ): Promise<StopMeetingResponse> {
   return extensionRequest(serverUrl, `/meetings/${meetingId}/stop`, StopMeetingResponseSchema, {
     method: 'POST',
     accessToken,
+    ...(payload ? { body: JSON.stringify(payload) } : {}),
+  });
+}
+
+export function generateCatchUp(
+  serverUrl: string,
+  accessToken: string,
+  meetingId: string,
+  payload: CatchUpRequest = {},
+): Promise<CatchUpResponse> {
+  return extensionRequest(serverUrl, `/meetings/${meetingId}/catch-up`, CatchUpResponseSchema, {
+    method: 'POST',
+    accessToken,
+    body: JSON.stringify(payload),
   });
 }
 

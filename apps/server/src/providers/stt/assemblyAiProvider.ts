@@ -147,7 +147,7 @@ export class AssemblyAIStreamingProvider implements SpeechToTextProvider {
 
   constructor(
     private readonly apiKey: string,
-    private readonly model = 'assemblyai-stt-3-7-realtime',
+    private readonly model = 'universal-streaming-multilingual',
   ) {}
 
   private openChannelSocket(
@@ -177,6 +177,29 @@ export class AssemblyAIStreamingProvider implements SpeechToTextProvider {
         if (parsed) {
           onTranscript(parsed);
         }
+      });
+
+      socket.on('unexpected-response', (_req, res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        res.on('end', () => {
+          let detail = `AssemblyAI rejected WebSocket handshake (HTTP ${res.statusCode ?? 500}).`;
+          if (res.statusCode === 401 || res.statusCode === 403) {
+            detail = `AssemblyAI authentication failed (HTTP ${res.statusCode}): check ASSEMBLYAI_API_KEY in .env.`;
+          } else if (body.trim()) {
+            detail = `${detail} ${body.trim().slice(0, 200)}`;
+          }
+
+          const err = new Error(detail);
+          if (!settled) {
+            settled = true;
+            reject(err);
+            return;
+          }
+          onError(err);
+        });
       });
 
       socket.on('error', (err) => {
