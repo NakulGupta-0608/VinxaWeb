@@ -268,6 +268,31 @@ export class DeepgramStreamingProvider implements SpeechToTextProvider {
         }
       });
 
+      socket.on('unexpected-response', (_req, res) => {
+        clearInterval(keepAliveTimer);
+        closed = true;
+        let body = '';
+        res.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        res.on('end', () => {
+          let detail = `Deepgram rejected WebSocket handshake (HTTP ${res.statusCode ?? 500}).`;
+          if (res.statusCode === 401 || res.statusCode === 403) {
+            detail = `Deepgram authentication failed (HTTP ${res.statusCode}): check DEEPGRAM_API_KEY in .env.`;
+          } else if (body.trim()) {
+            detail = `${detail} ${body.trim().slice(0, 200)}`;
+          }
+
+          const err = new Error(detail);
+          if (!settled) {
+            settled = true;
+            reject(err);
+            return;
+          }
+          callbacks.onError(err);
+        });
+      });
+
       socket.on('error', (err) => {
         if (!settled) {
           settled = true;

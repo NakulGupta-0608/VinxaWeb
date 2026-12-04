@@ -421,6 +421,7 @@ export function attachTranscribeGateway(
       healthTracker.seedParticipants(state.participants);
 
       const provider = sttProviderFactory();
+      let reportedUpstreamError = false;
       sttSession = await provider.createLiveSession(
         {
           meetingId: control.meetingId,
@@ -432,6 +433,7 @@ export function attachTranscribeGateway(
         {
           onTranscript: handleTranscriptEvent,
           onError: (err) => {
+            reportedUpstreamError = true;
             logger.error('Upstream STT error', {
               meetingId,
               provider: provider.name,
@@ -445,7 +447,7 @@ export function attachTranscribeGateway(
             });
           },
           onClose: (code, reason) => {
-            if (!stopped) {
+            if (!stopped && !reportedUpstreamError) {
               logger.warn('Upstream STT closed unexpectedly', { meetingId, code, reason });
               sendEvent(ws, {
                 type: 'error',
